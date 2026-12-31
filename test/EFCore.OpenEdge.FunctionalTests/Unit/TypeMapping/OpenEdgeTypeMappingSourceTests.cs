@@ -37,7 +37,8 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
                 new object[] { typeof(int), "integer", DbType.Int32 },
                 new object[] { typeof(long), "bigint", null },
                 new object[] { typeof(short), "smallint", DbType.Int16 },
-                new object[] { typeof(byte), "tinyint", DbType.Byte },
+                new object[] { typeof(sbyte), "tinyint", DbType.Int16 },
+                new object[] { typeof(byte), "smallint", DbType.Int16 },
                 new object[] { typeof(bool), "bit", null },
                 new object[] { typeof(DateOnly), "date", DbType.Date },
                 new object[] { typeof(DateTime), "timestamp", DbType.DateTime },
@@ -48,7 +49,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
                 new object[] { typeof(decimal), "decimal(18,2)", DbType.Decimal },
                 new object[] { typeof(double), "double precision", null },
                 new object[] { typeof(float), "real", null },
-                new object[] { typeof(byte[]), "blob", DbType.Binary }
+                new object[] { typeof(byte[]), "blob(1073741823)", DbType.Binary }
             };
 
         /// <summary>Checks the default store type and database type for each CLR type.</summary>
@@ -80,7 +81,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
                 new object[] { "int", typeof(int) },
                 new object[] { "smallint", typeof(short) },
                 new object[] { "short", typeof(short) },
-                new object[] { "tinyint", typeof(byte) },
+                new object[] { "tinyint", typeof(sbyte) },
 
                 // Boolean types
                 new object[] { "bit", typeof(bool) },

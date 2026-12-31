@@ -14,6 +14,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
                 entity.Property(row => row.Amount).HasPrecision(17, 4);
                 entity.Property(row => row.Bytes).HasMaxLength(32);
                 entity.Property(row => row.Label).HasMaxLength(80);
+                entity.Property(row => row.ClobValue).HasMaxLength(80000);
                 entity.HasIndex(row => row.Label);
             });
         }

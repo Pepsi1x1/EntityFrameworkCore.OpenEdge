@@ -141,6 +141,24 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             }
         }
 
+        protected override void ColumnDefinition(
+            string schema, string table, string name, ColumnOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            string type = operation.ColumnType ?? base.GetColumnType(schema, table, name, operation, model);
+            string baseType = type.Split('(', 2)[0].TrimEnd().ToUpperInvariant();
+            if (operation.IsNullable && baseType is "CLOB" or "BLOB" or "LVARCHAR" or "LVARBINARY"
+                && operation.ComputedColumnSql == null && operation.Collation == null)
+            {
+                // The explicit NULL modifier is invalid for long columns. They are nullable by default.
+                string column = this.Sql.DelimitIdentifier(name);
+                builder.Append(column).Append(" ").Append(type);
+                this.DefaultValue(operation.DefaultValue, operation.DefaultValueSql, type, builder);
+                return;
+            }
+
+            base.ColumnDefinition(schema, table, name, operation, model, builder);
+        }
+
         protected override void DefaultValue(object defaultValue, string defaultValueSql, string columnType, MigrationCommandListBuilder builder)
         {
             // ODBC date escapes work in DML, but OpenEdge requires quoted constants in column defaults.

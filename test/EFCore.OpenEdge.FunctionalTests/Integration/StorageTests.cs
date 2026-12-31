@@ -61,8 +61,20 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
                     Amount = 123456.7891m,
                     Bytes = [0, 1, 42, 255],
                     Label = "O'Brien",
-                    Enabled = true
+                    Enabled = true,
+                    LargeInteger = 5678901234L,
+                    SmallInteger = -233,
+                    TinyInteger = sbyte.MinValue,
+                    UnsignedByte = byte.MaxValue,
+                    DoubleValue = 456.25,
+                    SingleValue = 23.5f,
+                    TimeValue = new TimeSpan(17, 24, 32),
+                    BlobValue = new byte[40000],
+                    ClobValue = new string('j', 40000)
                 };
+
+                row.BlobValue[0] = 42;
+                row.BlobValue[^1] = 255;
 
                 context.Add(row);
                 await context.SaveChangesAsync();
@@ -79,6 +91,26 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
                 Assert.Equal(row.Bytes, result.Bytes);
                 Assert.Equal(row.Label, result.Label);
                 Assert.Equal(row.Enabled, result.Enabled);
+                Assert.Equal(row.LargeInteger, result.LargeInteger);
+                Assert.Equal(row.SmallInteger, result.SmallInteger);
+                Assert.Equal(row.TinyInteger, result.TinyInteger);
+                Assert.Equal(row.UnsignedByte, result.UnsignedByte);
+                Assert.Equal(row.DoubleValue, result.DoubleValue);
+                Assert.Equal(row.SingleValue, result.SingleValue);
+                Assert.Equal(row.TimeValue, result.TimeValue);
+                Assert.Null(result.OptionalBit);
+                Assert.Equal(row.BlobValue, result.BlobValue);
+                Assert.Equal(row.ClobValue, result.ClobValue);
+
+                result.OptionalBit = true;
+                result.ClobValue = null;
+                result.BlobValue = null;
+                await context.SaveChangesAsync();
+                context.ChangeTracker.Clear();
+                StorageRow changed = await context.Set<StorageRow>().SingleAsync();
+                Assert.True(changed.OptionalBit);
+                Assert.Null(changed.ClobValue);
+                Assert.Null(changed.BlobValue);
             }
             finally
             {

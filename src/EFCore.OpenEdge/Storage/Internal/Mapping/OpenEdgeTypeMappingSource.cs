@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Data;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -9,6 +9,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
         private const int VARCHAR_MAX_SIZE = 31995;
+        private const int LOB_MAX_SIZE = 1073741823;
 
         /**
          * DbType is a .NET enumeration that represents database data types in a provider-agnostic way.
@@ -50,7 +51,6 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         private readonly OpenEdgeBoolTypeMapping _boolean = new OpenEdgeBoolTypeMapping();
         private readonly ShortTypeMapping _smallint = new ShortTypeMapping("smallint", DbType.Int16);
-        private readonly ByteTypeMapping _tinyint = new ByteTypeMapping("tinyint", DbType.Byte);
         private readonly IntTypeMapping _integer = new IntTypeMapping("integer", DbType.Int32);
         private readonly LongTypeMapping _bigint = new LongTypeMapping("bigint");
 
@@ -76,6 +76,11 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 value => value.ToTimeSpan(), value => TimeOnly.FromTimeSpan(value));
             StringTypeMapping guidText = new StringTypeMapping("varchar(36)", DbType.AnsiString, false, 36);
             GuidToStringConverter guid = new GuidToStringConverter();
+            // SQL TINYINT is signed. Bind both types as Int16 because ODBC's Byte is unsigned.
+            ShortTypeMapping tiny = new ShortTypeMapping("tinyint", DbType.Int16);
+            ValueConverter<sbyte, short> signed = new ValueConverter<sbyte, short>(value => value, value => checked((sbyte)value));
+            ValueConverter<byte, short> unsigned = new ValueConverter<byte, short>(value => value, value => checked((byte)value));
+            RelationalTypeMapping tinyint = (RelationalTypeMapping)tiny.WithComposedConverter(signed);
             // Mapping for code first scenarios.
             // Used when EF Core knows the .NET type and needs to determine the database type
             _clrTypeMappings
@@ -87,8 +92,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { typeof(TimeOnly), (RelationalTypeMapping)_time.WithComposedConverter(clock) },
                     { typeof(Guid), (RelationalTypeMapping)guidText.WithComposedConverter(guid) },
                     { typeof(bool), _boolean },
-                    { typeof(byte), _tinyint },
-                    { typeof(byte[]), _blob },
+                    { typeof(sbyte), tinyint },
+                    { typeof(byte), (RelationalTypeMapping)this._smallint.WithComposedConverter(unsigned) },
+                    { typeof(byte[]), new OpenEdgeBinaryTypeMapping($"blob({LOB_MAX_SIZE})") },
                     { typeof(double), _double },
                     { typeof(DateTimeOffset), _timestampTimezone },
                     { typeof(short), _smallint },
@@ -145,7 +151,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { "timestamp", _timeStamp },
                     { "timestamp_timezone", _timestampTimezone },
                     { "timestamp-timezone", _timestampTimezone },
-                    { "tinyint", _tinyint },
+                    { "tinyint", tinyint },
                     { "varbinary", _binary },
                     { "varchar", _varchar }
                 };
@@ -168,6 +174,12 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             // Base type name (e.g., "varchar")
             var storeTypeNameBase = mappingInfo.StoreTypeNameBase;
 
+            if (clrType == typeof(byte) && (string.Equals(storeTypeNameBase, "smallint", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(storeTypeNameBase, "tinyint", StringComparison.OrdinalIgnoreCase)))
+            {
+                return this._clrTypeMappings[typeof(byte)];
+            }
+
             if (clrType == typeof(TimeOnly) && string.Equals(storeTypeNameBase, "time", StringComparison.OrdinalIgnoreCase))
             {
                 return this._clrTypeMappings[typeof(TimeOnly)];
@@ -186,9 +198,12 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 return new DecimalTypeMapping($"decimal({precision},{scale})", DbType.Decimal, precision, scale);
             }
 
-            if (clrType == typeof(byte[]) && storeTypeName == null && mappingInfo.Size is > 0 and <= VARCHAR_MAX_SIZE)
+            if (clrType == typeof(byte[]) && storeTypeName == null && mappingInfo.Size is > 0)
             {
-                return new OpenEdgeBinaryTypeMapping($"varbinary({mappingInfo.Size})", mappingInfo.Size);
+                int length = mappingInfo.Size.Value;
+                return length > VARCHAR_MAX_SIZE
+                    ? new OpenEdgeBinaryTypeMapping($"blob({length})", length)
+                    : new OpenEdgeBinaryTypeMapping($"varbinary({length})", length);
             }
 
             // Database first or explicit column type scenario
@@ -248,10 +263,10 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     var isAnsi = mappingInfo.IsUnicode == false;
                     var isFixedLength = mappingInfo.IsFixedLength == true;
                     var baseName = (isFixedLength ? "CHAR" : "VARCHAR");
-                    int size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? 255 : VARCHAR_MAX_SIZE);
+                    int size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? 255 : isFixedLength ? 2000 : VARCHAR_MAX_SIZE);
                     if (size > VARCHAR_MAX_SIZE)
                     {
-                        return this._clob;
+                        return new StringTypeMapping($"clob({size})", DbType.AnsiString, false, size);
                     }
 
                     var dbType = isAnsi

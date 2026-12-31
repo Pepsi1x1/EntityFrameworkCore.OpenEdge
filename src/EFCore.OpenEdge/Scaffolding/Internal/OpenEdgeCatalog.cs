@@ -139,8 +139,9 @@ namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
             {
                 "character" or "varchar" or "binary" or "varbinary" when width > 0 => $"{dataType}({width})",
                 "numeric" or "decimal" when width > 0 => $"decimal({width},{scale})",
-                "lvarchar" => "clob",
-                "lvarbinary" => "blob",
+                "lvarchar" => width > 0 ? $"clob({width})" : "clob",
+                "lvarbinary" => width > 0 ? $"blob({width})" : "blob",
+                "timestamp_timezone" => "timestamp with time zone",
                 _ => dataType
             };
 
