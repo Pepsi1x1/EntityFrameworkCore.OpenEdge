@@ -70,7 +70,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             if (value is DateTimeOffset dateTimeOffset)
             {
                 // Format as ISO 8601 with timezone offset that OpenEdge can understand
-                return $"'{dateTimeOffset:yyyy-MM-dd HH:mm:ss.fffzzz}'";
+                return FormattableString.Invariant($"'{dateTimeOffset:yyyy-MM-dd HH:mm:ss.fffzzz}'");
             }
 
             return base.GenerateNonNullSqlLiteral(value);

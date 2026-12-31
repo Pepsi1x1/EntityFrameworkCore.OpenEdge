@@ -2,12 +2,13 @@
 using System.Collections.Generic;
 using System.Data;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
-        private const int VarcharMaxSize = 32000;
+        private const int VARCHAR_MAX_SIZE = 31995;
 
         /**
          * DbType is a .NET enumeration that represents database data types in a provider-agnostic way.
@@ -42,11 +43,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
          *   3) ADO.NET creates OdbcParameter with correct OdbcType
          *   4) ODBC driver sends properly formatted value to OpenEdge
          */
-        private readonly DateTimeTypeMapping _datetime = new DateTimeTypeMapping("datetime", DbType.DateTime);
-        private readonly DateTimeOffsetTypeMapping _datetimeOffset = new DateTimeOffsetTypeMapping("datetime-tz", DbType.DateTimeOffset);
-        private readonly OpenEdgeTimestampTimezoneTypeMapping _timestampTimezone = new OpenEdgeTimestampTimezoneTypeMapping("timestamp_timezone", DbType.DateTimeOffset);
-        private readonly DateTimeTypeMapping _timeStamp = new DateTimeTypeMapping("timestamp", DbType.DateTime);
-        private readonly TimeSpanTypeMapping _time = new TimeSpanTypeMapping("time", DbType.Time);
+        private readonly OpenEdgeTimestampTypeMapping _timeStamp = new OpenEdgeTimestampTypeMapping("timestamp");
+        private readonly OpenEdgeTimestampTimezoneTypeMapping _timestampTimezone = new OpenEdgeTimestampTimezoneTypeMapping("timestamp with time zone", DbType.String);
+        private readonly OpenEdgeTimeTypeMapping _time = new OpenEdgeTimeTypeMapping();
         private readonly OpenEdgeDateOnlyTypeMapping _dateOnly = new OpenEdgeDateOnlyTypeMapping("date", DbType.Date);
 
         private readonly OpenEdgeBoolTypeMapping _boolean = new OpenEdgeBoolTypeMapping();
@@ -58,7 +57,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
         private readonly StringTypeMapping _char = new StringTypeMapping("char", DbType.String);
         private readonly StringTypeMapping _varchar = new StringTypeMapping("varchar", DbType.AnsiString);
 
-        private readonly ByteArrayTypeMapping _binary = new ByteArrayTypeMapping("binary", DbType.Binary);
+        private readonly OpenEdgeBinaryTypeMapping _binary = new OpenEdgeBinaryTypeMapping("binary");
+        private readonly OpenEdgeBinaryTypeMapping _blob = new OpenEdgeBinaryTypeMapping("blob");
+        private readonly StringTypeMapping _clob = new StringTypeMapping("clob", DbType.AnsiString);
 
         private readonly FloatTypeMapping _float = new FloatTypeMapping("real");
         private readonly DoubleTypeMapping _double = new DoubleTypeMapping("double precision");
@@ -67,9 +68,14 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
         private readonly Dictionary<string, RelationalTypeMapping> _storeTypeMappings;
         private readonly Dictionary<Type, RelationalTypeMapping> _clrTypeMappings;
 
+        /// <inheritdoc />
         public OpenEdgeTypeMappingSource(TypeMappingSourceDependencies dependencies, RelationalTypeMappingSourceDependencies relationalDependencies)
             : base(dependencies, relationalDependencies)
         {
+            ValueConverter<TimeOnly, TimeSpan> clock = new ValueConverter<TimeOnly, TimeSpan>(
+                value => value.ToTimeSpan(), value => TimeOnly.FromTimeSpan(value));
+            StringTypeMapping guidText = new StringTypeMapping("varchar(36)", DbType.AnsiString, false, 36);
+            GuidToStringConverter guid = new GuidToStringConverter();
             // Mapping for code first scenarios.
             // Used when EF Core knows the .NET type and needs to determine the database type
             _clrTypeMappings
@@ -77,12 +83,14 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 {
                     { typeof(int), _integer },
                     { typeof(long), _bigint },
-                    { typeof(DateTime), _datetime },
+                    { typeof(DateTime), _timeStamp },
+                    { typeof(TimeOnly), (RelationalTypeMapping)_time.WithComposedConverter(clock) },
+                    { typeof(Guid), (RelationalTypeMapping)guidText.WithComposedConverter(guid) },
                     { typeof(bool), _boolean },
                     { typeof(byte), _tinyint },
-                    { typeof(byte[]), _binary},
+                    { typeof(byte[]), _blob },
                     { typeof(double), _double },
-                    { typeof(DateTimeOffset), _datetimeOffset  },
+                    { typeof(DateTimeOffset), _timestampTimezone },
                     { typeof(short), _smallint },
                     { typeof(float), _float },
                     { typeof(decimal), _decimal },
@@ -100,19 +108,22 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { "binary varying", _binary },
                     { "raw", _binary },
                     { "binary", _binary },
-                    { "blob", _binary },
+                    { "blob", _blob },
+                    { "lvarbinary", _blob },
                     { "bit", _boolean },
                     { "logical", _boolean },
                     { "char varying", _char },
                     { "char", _char },
                     { "character varying", _char },
                     { "character", _char },
-                    { "clob", _char },
+                    { "clob", _clob },
+                    { "lvarchar", _clob },
                     { "date", _dateOnly },
-                    { "datetime", _datetime },
-                    { "datetime2", _datetime },
-                    { "datetimeoffset", _datetimeOffset },
-                    { "datetime-tz", _datetimeOffset },
+                    { "datetime", _timeStamp },
+                    { "datetime2", _timeStamp },
+                    { "datetimeoffset", _timestampTimezone },
+                    { "datetime-tz", _timestampTimezone },
+                    { "timestamp with time zone", _timestampTimezone },
                     { "dec", _decimal },
                     { "decimal", _decimal },
                     { "double precision", _double },
@@ -125,7 +136,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { "numeric", _decimal },
                     { "real", _float },
                     { "recid", _char },
-                    { "smalldatetime", _datetime },
+                    { "smalldatetime", _timeStamp },
                     { "smallint", _smallint},
                     { "short", _smallint},
                     { "smallmoney", _decimal },
@@ -142,7 +153,8 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         protected override RelationalTypeMapping FindMapping(in RelationalTypeMappingInfo mappingInfo)
         {
-            return FindRawMapping(mappingInfo)?.Clone(mappingInfo);
+            RelationalTypeMapping mapping = base.FindMapping(mappingInfo) ?? this.FindRawMapping(mappingInfo);
+            return mapping?.Clone(mappingInfo);
         }
 
         private RelationalTypeMapping FindRawMapping(RelationalTypeMappingInfo mappingInfo)
@@ -155,6 +167,29 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             
             // Base type name (e.g., "varchar")
             var storeTypeNameBase = mappingInfo.StoreTypeNameBase;
+
+            if (clrType == typeof(TimeOnly) && string.Equals(storeTypeNameBase, "time", StringComparison.OrdinalIgnoreCase))
+            {
+                return this._clrTypeMappings[typeof(TimeOnly)];
+            }
+
+            if (clrType == typeof(Guid) && string.Equals(storeTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
+            {
+                return this._clrTypeMappings[typeof(Guid)];
+            }
+
+            if (clrType == typeof(decimal)
+                && (storeTypeName == null || string.Equals(storeTypeName, "decimal", StringComparison.OrdinalIgnoreCase)))
+            {
+                int precision = mappingInfo.Precision ?? 18;
+                int scale = mappingInfo.Scale ?? 2;
+                return new DecimalTypeMapping($"decimal({precision},{scale})", DbType.Decimal, precision, scale);
+            }
+
+            if (clrType == typeof(byte[]) && storeTypeName == null && mappingInfo.Size is > 0 and <= VARCHAR_MAX_SIZE)
+            {
+                return new OpenEdgeBinaryTypeMapping($"varbinary({mappingInfo.Size})", mappingInfo.Size);
+            }
 
             // Database first or explicit column type scenario
             if (storeTypeName != null)
@@ -213,12 +248,10 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     var isAnsi = mappingInfo.IsUnicode == false;
                     var isFixedLength = mappingInfo.IsFixedLength == true;
                     var baseName = (isFixedLength ? "CHAR" : "VARCHAR");
-                    var maxSize = VarcharMaxSize;
-
-                    var size = (int?)(mappingInfo.Size ?? maxSize);
-                    if (size > maxSize)
+                    int size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? 255 : VARCHAR_MAX_SIZE);
+                    if (size > VARCHAR_MAX_SIZE)
                     {
-                        size = null;
+                        return this._clob;
                     }
 
                     var dbType = isAnsi
@@ -227,7 +260,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
 
                     return new StringTypeMapping(
-                        baseName + "(" + (size == null ? "max" : size.ToString()) + ")",
+                        $"{baseName}({size})",
                         dbType,
                         !isAnsi,
                         size);

@@ -40,13 +40,15 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
                 new object[] { typeof(byte), "tinyint", DbType.Byte },
                 new object[] { typeof(bool), "bit", null },
                 new object[] { typeof(DateOnly), "date", DbType.Date },
-                new object[] { typeof(DateTime), "datetime", DbType.DateTime },
-                new object[] { typeof(DateTimeOffset), "datetime-tz", DbType.DateTimeOffset },
+                new object[] { typeof(DateTime), "timestamp", DbType.DateTime },
+                new object[] { typeof(DateTimeOffset), "timestamp with time zone", DbType.String },
+                new object[] { typeof(TimeOnly), "time", DbType.Time },
+                new object[] { typeof(Guid), "varchar(36)", DbType.AnsiString },
                 new object[] { typeof(TimeSpan), "time", DbType.Time },
-                new object[] { typeof(decimal), "decimal", null },
+                new object[] { typeof(decimal), "decimal(18,2)", DbType.Decimal },
                 new object[] { typeof(double), "double precision", null },
                 new object[] { typeof(float), "real", null },
-                new object[] { typeof(byte[]), "binary", DbType.Binary }
+                new object[] { typeof(byte[]), "blob", DbType.Binary }
             };
 
         /// <summary>Checks the default store type and database type for each CLR type.</summary>
@@ -175,6 +177,24 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
 
             // Assert
             result.Should().BeNull();
+        }
+
+        /// <summary>Checks ODBC escape literals and OpenEdge's lowercase binary prefix.</summary>
+        [Fact]
+        public void SqlLiteralsUseOpenEdgeSyntax()
+        {
+            RelationalTypeMapping binary = this._typeMappingSource.GetMapping(typeof(byte[]));
+            RelationalTypeMapping time = this._typeMappingSource.GetMapping(typeof(TimeOnly));
+            RelationalTypeMapping date = this._typeMappingSource.GetMapping(typeof(DateOnly));
+            RelationalTypeMapping timestamp = this._typeMappingSource.GetMapping(typeof(DateTime));
+            RelationalTypeMapping offset = this._typeMappingSource.GetMapping(typeof(DateTimeOffset));
+            DateTime value = new DateTime(2024, 2, 29, 12, 34, 56, 789);
+            DateTimeOffset zoned = new DateTimeOffset(value, TimeSpan.FromMinutes(-210));
+            Assert.Equal("x'0001FF'", binary.GenerateSqlLiteral(new byte[] { 0, 1, 255 }));
+            Assert.Equal("{t '12:34:56'}", time.GenerateSqlLiteral(TimeOnly.FromDateTime(value)));
+            Assert.Equal("{d '2024-02-29'}", date.GenerateSqlLiteral(DateOnly.FromDateTime(value)));
+            Assert.Equal("{ts '2024-02-29 12:34:56.789'}", timestamp.GenerateSqlLiteral(value));
+            Assert.Equal("'2024-02-29 12:34:56.789-03:30'", offset.GenerateSqlLiteral(zoned));
         }
     }
 }
