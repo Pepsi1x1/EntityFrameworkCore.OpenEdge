@@ -4,13 +4,17 @@ The provider uses EF Core 11’s relational query pipeline. EF constructs the SQ
 
 ## Member and method translation
 
-`OpenEdgeMemberTranslatorProvider` and `OpenEdgeMethodCallTranslatorProvider` register the OpenEdge translators alongside EF’s standard relational translators.
+`OpenEdgeMemberTranslatorProvider` and `OpenEdgeMethodCallTranslatorProvider` register the OpenEdge translators alongside EF’s standard relational translators. `OpenEdgeSqlTranslatingExpressionVisitor` handles expressions EF processes before those translators, including array length, non-aggregate string joins, and `Math.Min` and `Math.Max`.
 
 - String operations include length, case conversion, trimming, replacement, searching and slicing. `LOCATE` and `SUBSTRING` use one-based positions. The translators adjust offsets for .NET’s zero-based indexes.
 - `Contains`, `StartsWith` and `EndsWith` treat literal wildcard characters as text. Use `EF.Functions.Like` when SQL pattern matching is intended.
 - Date and time components use functions such as `DAYOFMONTH` and `HOUR`. The ODBC driver returns several components as small integers, so the provider casts them to the expected CLR width. Sunday maps to zero for `DayOfWeek`.
 - Numeric methods include absolute value, sign, ceiling, floor, powers, square roots and trigonometry. Integer division casts OpenEdge’s decimal quotient back to the integer type. Integer remainder uses `MOD`.
-- Date arithmetic uses `TIMESTAMPADD`. Converting a `DateOnly` and `TimeOnly` into a timestamp uses the elapsed time since midnight.
+- Date arithmetic uses `TIMESTAMPADD`. Converting a `DateOnly` and `TimeOnly` into a timestamp uses the elapsed time since midnight. Timestamp differences use `TIMESTAMPDIFF`. `TimeOfDay` uses a millisecond duration because reading an ODBC `TIME` loses its fractional seconds.
+- OpenEdge uses a historical calendar for early years. The provider counts completed Gregorian leap years for `DayNumber` and `DayOfWeek` to handle values such as `DateOnly.MinValue`.
+- `DateTimeOffset` components use the local timestamp on the stored offset. UTC conversions extract the offset with `TO_CHAR` before applying it. `LocalDateTime` uses the database server’s current offset, which may differ from the application or a historical daylight saving offset.
+- Numeric conversion and parsing use the database’s cast rules. Culture-specific string representations and conversions outside a type’s range can differ from CLR conversions.
+- Literal regular expressions and literal prefixes anchored with `^` use `LIKE`. General regular expressions and expressions stored in a column have no native SQL translation.
 
 ## Processing parameters and predicates
 
@@ -20,7 +24,9 @@ OpenEdge requires literal integers for `OFFSET` and `FETCH`. The processor reads
 
 OpenEdge also rejects positional placeholders in the `SELECT` list. The processor turns captured values used there into typed EF constants and disables command caching for that execution. EF’s type mappings quote and escape the literals. These values are visible in generated SQL and command logs. Parameters in ordinary filters remain bound.
 
-SQL distinguishes a BIT value from a predicate. The processor makes the distinction where the SQL context is known, including `WHERE`, `HAVING`, logical operands and searched `CASE` tests. Ordering by a BIT column leaves the column itself as the sort key.
+SQL distinguishes a BIT value from a predicate. The processor makes the distinction where the SQL context is known, including `WHERE`, `HAVING`, logical operands and searched `CASE` tests. Ordering by a BIT column leaves the column itself as the sort key. A property with a configured value converter retains the converter’s storage representation.
+
+OpenEdge SQL lacks integer bitwise operators. Bitwise and enum expressions use signed `MOD` and `CASE` to compute the selected bits. An AND with a constant mask visits only the bits set in the mask. Operations between two columns can generate much longer SQL, especially for 64-bit integers.
 
 ## Generating the command
 
@@ -56,4 +62,4 @@ A limit without an offset uses `FETCH FIRST`. Boolean projections use an integer
 
 ## Tests
 
-The offline tests under `Unit/Query` check generated SQL and parameter order without opening a connection. The integration tests under `Query` execute expressions against OpenEdge and verify the values read through ODBC.
+The offline tests under `Unit/Query` check generated SQL and parameter order without opening a connection. The integration tests under `Query` execute expressions against OpenEdge and verify the values read through ODBC. `EFCore.OpenEdge.SpecificationTests/Query/Translations` runs the upstream EF Core basic types cases against a disposable OpenEdge schema. Seed and reference data use millisecond timestamp precision and whole-second ODBC time precision. Tests requiring finer fractions remain visible in the suite.

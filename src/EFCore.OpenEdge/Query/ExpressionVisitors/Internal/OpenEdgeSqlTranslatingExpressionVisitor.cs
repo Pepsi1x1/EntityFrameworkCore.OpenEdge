@@ -1,0 +1,167 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+
+namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
+{
+    /// <summary>Translates operations that EF handles before dispatching method translators.</summary>
+    internal sealed class OpenEdgeSqlTranslatingExpressionVisitor(
+        RelationalSqlTranslatingExpressionVisitorDependencies dependencies,
+        QueryCompilationContext queryCompilationContext,
+        QueryableMethodTranslatingExpressionVisitor queryableMethodTranslatingExpressionVisitor)
+        : RelationalSqlTranslatingExpressionVisitor(
+            dependencies, queryCompilationContext, queryableMethodTranslatingExpressionVisitor)
+    {
+        private readonly ISqlExpressionFactory _sql = dependencies.SqlExpressionFactory;
+
+        /// <inheritdoc />
+        public override SqlExpression GenerateGreatest(IReadOnlyList<SqlExpression> expressions, Type resultType)
+            => this.Extremum("GREATEST", expressions, resultType);
+
+        /// <inheritdoc />
+        public override SqlExpression GenerateLeast(IReadOnlyList<SqlExpression> expressions, Type resultType)
+            => this.Extremum("LEAST", expressions, resultType);
+
+        protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
+        {
+            if (methodCallExpression.Method.DeclaringType == typeof(Enumerable)
+                && methodCallExpression.Method.Name == nameof(Enumerable.Any)
+                && methodCallExpression.Arguments is [Expression source]
+                && source.Type == typeof(byte[])
+                && this.Visit(source) is SqlExpression bytes)
+            {
+                SqlExpression length = this._sql.Function("LENGTH", [bytes], true, [true], typeof(int));
+                SqlExpression zero = this._sql.Constant(0);
+                return this._sql.GreaterThan(length, zero);
+            }
+
+            if (methodCallExpression.Method.DeclaringType == typeof(string)
+                && methodCallExpression.Method.Name == nameof(string.Join)
+                && methodCallExpression.Arguments is [Expression delimiter, NewArrayExpression items]
+                && items.Type == typeof(string[]) && delimiter.Type == typeof(string)
+                && this.Visit(delimiter) is SqlExpression separator)
+            {
+                SqlExpression empty = this._sql.Constant(string.Empty);
+                SqlExpression? result = null;
+                foreach (Expression item in items.Expressions)
+                {
+                    if (this.Visit(item) is not SqlExpression value)
+                    {
+                        return base.VisitMethodCall(methodCallExpression);
+                    }
+
+                    SqlExpression text = this._sql.Coalesce(value, empty);
+                    if (result == null)
+                    {
+                        result = text;
+                    }
+                    else
+                    {
+                        result = this._sql.Add(result, separator);
+                        result = this._sql.Add(result, text);
+                    }
+                }
+
+                return result ?? empty;
+            }
+
+            return base.VisitMethodCall(methodCallExpression);
+        }
+
+        protected override Expression VisitNew(NewExpression newExpression)
+        {
+            if (newExpression.Type == typeof(DateTimeOffset)
+                && newExpression.Arguments.Count is 1 or 2
+                && newExpression.Arguments[0].Type == typeof(DateTime)
+                && this.Visit(newExpression.Arguments[0]) is SqlExpression timestamp)
+            {
+                OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(this._sql);
+                if (newExpression.Arguments.Count == 1)
+                {
+                    SqlExpression text = this._sql.Convert(timestamp, typeof(string));
+                    return this._sql.Function("TO_TIMESTAMP_TZ", [text], true, [true], typeof(DateTimeOffset));
+                }
+
+                if (this.Visit(newExpression.Arguments[1]) is SqlConstantExpression { Value: TimeSpan offset })
+                {
+                    return clock.AtOffset(timestamp, offset);
+                }
+            }
+
+            return base.VisitNew(newExpression);
+        }
+
+        protected override Expression VisitBinary(BinaryExpression binaryExpression)
+        {
+            if (binaryExpression.NodeType is ExpressionType.LeftShift or ExpressionType.RightShift
+                && binaryExpression.Left.Type == typeof(int)
+                && this.Visit(binaryExpression.Left) is SqlExpression operand
+                && this.Visit(binaryExpression.Right) is SqlConstantExpression { Value: int shift })
+            {
+                SqlExpression factor = this._sql.Constant(1L << (shift & 31));
+                if (binaryExpression.NodeType == ExpressionType.RightShift)
+                {
+                    SqlExpression number = this._sql.Convert(operand, typeof(double));
+                    SqlExpression quotient = this._sql.Divide(number, factor);
+                    return this._sql.Function("FLOOR", [quotient], true, [true], typeof(int));
+                }
+
+                SqlExpression wide = this._sql.Convert(operand, typeof(long));
+                SqlExpression product = this._sql.Multiply(wide, factor);
+                SqlExpression range = this._sql.Constant(1L << 32);
+                SqlExpression remainder = this._sql.Modulo(product, range);
+                SqlExpression maximum = this._sql.Constant((long)int.MaxValue);
+                SqlExpression minimum = this._sql.Constant((long)int.MinValue);
+                SqlExpression high = this._sql.GreaterThan(remainder, maximum);
+                SqlExpression low = this._sql.LessThan(remainder, minimum);
+                SqlExpression down = this._sql.Subtract(remainder, range);
+                SqlExpression up = this._sql.Add(remainder, range);
+                CaseWhenClause overflow = new CaseWhenClause(high, down);
+                CaseWhenClause underflow = new CaseWhenClause(low, up);
+                SqlExpression signed = this._sql.Case([overflow, underflow], remainder);
+                return this._sql.Convert(signed, typeof(int));
+            }
+
+            if (binaryExpression.NodeType == ExpressionType.Subtract
+                && binaryExpression.Left.Type == typeof(TimeOnly)
+                && binaryExpression.Right.Type == typeof(TimeOnly)
+                && this.Visit(binaryExpression.Left) is SqlExpression end
+                && this.Visit(binaryExpression.Right) is SqlExpression start)
+            {
+                OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(this._sql);
+                SqlExpression milliseconds = clock.Difference("SQL_TSI_FRAC_SECOND", start, end);
+                SqlExpression unit = this._sql.Fragment("SQL_TSI_FRAC_SECOND");
+                SqlExpression midnight = this._sql.Fragment("{t '00:00:00'}");
+                SqlExpression wrapped = this._sql.Function(
+                    "TIMESTAMPADD", [unit, milliseconds, midnight], true, [false, true, false], typeof(DateTime));
+                return this._sql.Convert(wrapped, typeof(TimeSpan));
+            }
+
+            return base.VisitBinary(binaryExpression);
+        }
+
+        protected override Expression VisitUnary(UnaryExpression unaryExpression)
+        {
+            if (unaryExpression.NodeType == ExpressionType.ArrayLength
+                && unaryExpression.Operand.Type == typeof(byte[])
+                && this.Visit(unaryExpression.Operand) is SqlExpression bytes)
+            {
+                return this._sql.Function("LENGTH", [bytes], true, [true], typeof(int));
+            }
+
+            return base.VisitUnary(unaryExpression);
+        }
+
+        private SqlExpression Extremum(string name, IReadOnlyList<SqlExpression> expressions, Type resultType)
+        {
+            IEnumerable<bool> nullability = Enumerable.Repeat(true, expressions.Count);
+            return this._sql.Function(name, expressions, true, nullability, resultType);
+        }
+    }
+}

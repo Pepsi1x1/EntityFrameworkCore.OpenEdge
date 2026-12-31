@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -22,19 +23,65 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             IDiagnosticsLogger<DbLoggerCategory.Query> logger)
         {
             Type? type = member.DeclaringType;
-            if (type != typeof(DateOnly) && type != typeof(DateTime) && type != typeof(TimeOnly))
+            if (type != typeof(DateOnly) && type != typeof(DateTime) && type != typeof(TimeOnly)
+                && type != typeof(DateTimeOffset) && type != typeof(TimeSpan))
             {
                 return null;
             }
 
+            OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(sql);
             if (instance == null)
             {
+                if (type == typeof(DateTimeOffset) && member.Name == nameof(DateTimeOffset.Now))
+                {
+                    return clock.Now();
+                }
+
+                if (member.Name == nameof(DateTime.UtcNow))
+                {
+                    SqlExpression now = clock.Now();
+                    SqlExpression utc = clock.Utc(now);
+                    return type == typeof(DateTime) ? utc : clock.AtOffset(utc, TimeSpan.Zero);
+                }
+
                 return member.Name switch
                 {
                     nameof(DateTime.Now) => sql.Function("NOW", [], false, [], typeof(DateTime)),
                     nameof(DateTime.Today) => sql.Function("CURDATE", [], false, [], typeof(DateTime)),
                     _ => null
                 };
+            }
+
+            if (type == typeof(DateTimeOffset))
+            {
+                if (member.Name == nameof(DateTimeOffset.UtcDateTime))
+                {
+                    return clock.Utc(instance);
+                }
+
+                if (member.Name == nameof(DateTimeOffset.LocalDateTime))
+                {
+                    SqlExpression utc = clock.Utc(instance);
+                    SqlExpression now = clock.Now();
+                    SqlExpression localOffset = clock.OffsetMinutes(now);
+                    return clock.AddMinutes(utc, localOffset);
+                }
+
+                instance = sql.Convert(instance, typeof(DateTime));
+                if (member.Name == nameof(DateTimeOffset.DateTime))
+                {
+                    return instance;
+                }
+            }
+
+            if (member.Name == nameof(TimeSpan.TotalDays)
+                && instance is SqlBinaryExpression { OperatorType: ExpressionType.Subtract } difference
+                && difference.Left.Type == typeof(DateTime) && difference.Right.Type == typeof(DateTime))
+            {
+                SqlExpression elapsed = clock.Difference("SQL_TSI_FRAC_SECOND", difference.Right, difference.Left);
+                SqlExpression milliseconds = sql.Convert(elapsed, typeof(double));
+                SqlExpression day = sql.Constant((double)TimeSpan.MillisecondsPerDay);
+                return sql.Divide(milliseconds, day);
             }
 
             if (member.Name == nameof(DateTime.Date))
@@ -45,7 +92,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             if (member.Name == nameof(DateTime.TimeOfDay))
             {
-                return sql.Convert(instance, typeof(TimeSpan));
+                return clock.TimeOfDay(instance);
+            }
+
+            if (member.Name is nameof(DateTime.Millisecond) or nameof(TimeSpan.Milliseconds))
+            {
+                SqlExpression milliseconds = clock.Milliseconds(instance);
+                SqlExpression second = sql.Constant(1000L);
+                SqlExpression remainder = sql.Modulo(milliseconds, second);
+                return sql.Convert(remainder, typeof(int));
+            }
+
+            if (member.Name is nameof(DateOnly.DayNumber) or nameof(DateOnly.DayOfWeek))
+            {
+                SqlExpression day = this.GregorianDayNumber(instance);
+                if (member.Name == nameof(DateOnly.DayNumber))
+                {
+                    return day;
+                }
+
+                SqlExpression one = sql.Constant(1);
+                SqlExpression days = sql.Add(day, one);
+                SqlExpression week = sql.Constant(7);
+                return sql.Modulo(days, week);
             }
 
             string? function = member.Name switch
@@ -54,10 +123,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 nameof(DateOnly.Month) => "MONTH",
                 nameof(DateOnly.Day) => "DAYOFMONTH",
                 nameof(DateOnly.DayOfYear) => "DAYOFYEAR",
-                nameof(DateOnly.DayOfWeek) => "DAYOFWEEK",
-                nameof(DateTime.Hour) => "HOUR",
-                nameof(DateTime.Minute) => "MINUTE",
-                nameof(DateTime.Second) => "SECOND",
+                nameof(DateTime.Hour) or nameof(TimeSpan.Hours) => "HOUR",
+                nameof(DateTime.Minute) or nameof(TimeSpan.Minutes) => "MINUTE",
+                nameof(DateTime.Second) or nameof(TimeSpan.Seconds) => "SECOND",
                 _ => null
             };
 
@@ -74,14 +142,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 value = sql.Convert(value, typeof(int));
             }
 
-            if (member.Name == nameof(DateOnly.DayOfWeek))
+            return value;
+        }
+
+        private SqlExpression GregorianDayNumber(SqlExpression instance)
+        {
+            // OpenEdge switches to the Julian calendar for historical dates. .NET uses
+            // Gregorian leap years throughout, including for default(DateOnly).
+            SqlExpression year = sql.Function("YEAR", [instance], true, [true], typeof(short));
+            SqlExpression integerYear = sql.Convert(year, typeof(int));
+            SqlExpression one = sql.Constant(1);
+            SqlExpression years = sql.Subtract(integerYear, one);
+            SqlExpression length = sql.Constant(365);
+            SqlExpression days = sql.Multiply(years, length);
+            foreach (int divisor in new[] { 4, 100, 400 })
             {
-                // Sunday is 1 in OpenEdge and 0 in System.DayOfWeek.
-                SqlExpression one = sql.Constant(1);
-                return sql.Subtract(value, one);
+                SqlExpression cycle = sql.Constant(divisor);
+                SqlExpression adjustment = sql.Divide(years, cycle);
+                days = divisor == 100 ? sql.Subtract(days, adjustment) : sql.Add(days, adjustment);
             }
 
-            return value;
+            SqlExpression day = sql.Function("DAYOFYEAR", [instance], true, [true], typeof(int));
+            SqlExpression offset = sql.Subtract(day, one);
+            return sql.Add(days, offset);
         }
     }
 }

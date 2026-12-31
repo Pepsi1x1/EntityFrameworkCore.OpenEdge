@@ -193,10 +193,21 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return sqlFunctionExpression;
         }
 
+        protected override Expression VisitJsonScalar(JsonScalarExpression expression)
+        {
+            // The EF materializer parses an entire JSON document from the projected CLOB.
+            if (expression.Path.Count != 0)
+            {
+                throw new NotSupportedException("OpenEdge SQL cannot extract a path from a JSON document.");
+            }
+
+            return base.Visit(expression.Json);
+        }
+
         protected override Expression VisitProjection(ProjectionExpression projection)
         {
             SqlExpression value = projection.Expression;
-            if (value.Type != typeof(bool))
+            if (value.Type != typeof(bool) || value.TypeMapping?.Converter != null)
             {
                 return base.VisitProjection(projection);
             }

@@ -23,6 +23,31 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             IDiagnosticsLogger<DbLoggerCategory.Query> logger)
         {
             Type? type = method.DeclaringType;
+            if (type == typeof(DateTimeOffset) && instance != null)
+            {
+                OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(sql);
+                if (method.Name is nameof(DateTimeOffset.ToUnixTimeMilliseconds) or nameof(DateTimeOffset.ToUnixTimeSeconds))
+                {
+                    string unit = method.Name == nameof(DateTimeOffset.ToUnixTimeMilliseconds)
+                        ? "SQL_TSI_FRAC_SECOND"
+                        : "SQL_TSI_SECOND";
+                    SqlExpression epoch = sql.Constant(DateTime.UnixEpoch);
+                    SqlExpression utc = clock.Utc(instance);
+                    return clock.Difference(unit, epoch, utc);
+                }
+
+                if (method.Name == nameof(DateTimeOffset.ToOffset)
+                    && arguments[0] is SqlConstantExpression { Value: TimeSpan offset })
+                {
+                    SqlExpression minutes = sql.Constant((int)offset.TotalMinutes);
+                    SqlExpression utc = clock.Utc(instance);
+                    SqlExpression local = clock.AddMinutes(utc, minutes);
+                    return clock.AtOffset(local, offset);
+                }
+
+                return null;
+            }
+
             if (type != typeof(DateOnly) && type != typeof(DateTime) && type != typeof(TimeOnly))
             {
                 return null;
@@ -30,9 +55,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             if (instance == null)
             {
-                return method.Name == nameof(DateOnly.FromDateTime)
+                return method.Name is nameof(DateOnly.FromDateTime) or nameof(TimeOnly.FromTimeSpan)
                     ? sql.Convert(arguments[0], method.ReturnType)
                     : null;
+            }
+
+            if (type == typeof(TimeOnly) && method.Name == nameof(TimeOnly.IsBetween))
+            {
+                SqlExpression normal = sql.LessThan(arguments[0], arguments[1]);
+                SqlExpression from = sql.GreaterThanOrEqual(instance, arguments[0]);
+                SqlExpression until = sql.LessThan(instance, arguments[1]);
+                SqlExpression within = sql.AndAlso(from, until);
+                SqlExpression sameDay = sql.AndAlso(normal, within);
+                SqlExpression crossesMidnight = sql.GreaterThan(arguments[0], arguments[1]);
+                SqlExpression overlaps = sql.OrElse(from, until);
+                SqlExpression overnight = sql.AndAlso(crossesMidnight, overlaps);
+                return sql.OrElse(sameDay, overnight);
             }
 
             if (arguments.Count != 1)
@@ -53,6 +91,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             SqlExpression? result = method.Name switch
             {
+                nameof(TimeOnly.Add) when type == typeof(TimeOnly) =>
+                    this.CombineDateAndTime(instance, argument),
                 nameof(DateOnly.AddYears) => this.AddInterval("SQL_TSI_YEAR", argument, instance),
                 nameof(DateOnly.AddMonths) => this.AddInterval("SQL_TSI_MONTH", argument, instance),
                 nameof(DateOnly.AddDays) when type == typeof(DateOnly) =>
@@ -84,6 +124,21 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         private SqlExpression CombineDateAndTime(SqlExpression date, SqlExpression time)
         {
+            if (time is SqlConstantExpression constant)
+            {
+                long? ticks = constant.Value switch
+                {
+                    TimeOnly clock => clock.Ticks,
+                    TimeSpan duration => duration.Ticks,
+                    _ => null
+                };
+                if (ticks.HasValue)
+                {
+                    SqlExpression amount = sql.Constant(ticks.Value / TimeSpan.TicksPerMillisecond);
+                    return this.AddInterval("SQL_TSI_FRAC_SECOND", amount, date);
+                }
+            }
+
             SqlExpression unit = sql.Fragment("SQL_TSI_FRAC_SECOND");
             SqlExpression midnight = sql.Fragment("{t '00:00:00'}");
             SqlExpression milliseconds = sql.Function(

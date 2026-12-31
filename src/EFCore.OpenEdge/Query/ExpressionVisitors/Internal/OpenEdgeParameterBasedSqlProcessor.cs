@@ -39,6 +39,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             ParametersCacheDecorator parameters) : ExpressionVisitor
         {
             private bool _inProjection;
+            private bool _inBitwise;
+            private readonly OpenEdgeBitwiseExpressions _bits = new OpenEdgeBitwiseExpressions(sql);
 
             protected override Expression VisitExtension(Expression node)
             {
@@ -51,7 +53,43 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return result;
                 }
 
-                if (this._inProjection && node is SqlParameterExpression parameter)
+                if (node is SqlBinaryExpression binaryMask && OpenEdgeBitwiseExpressions.IsBitwise(binaryMask)
+                    && !this._inBitwise)
+                {
+                    this._inBitwise = true;
+                    SqlBinaryExpression mask = (SqlBinaryExpression)base.VisitExtension(binaryMask);
+                    this._inBitwise = false;
+                    SqlExpression expanded = this._bits.Translate(mask);
+                    return this.Visit(expanded);
+                }
+
+                if (node is SqlUnaryExpression { OperatorType: ExpressionType.Not } complement
+                    && complement.Type != typeof(bool))
+                {
+                    SqlExpression operand = (SqlExpression)this.Visit(complement.Operand);
+                    object minusOne = Convert.ChangeType(-1, complement.Type);
+                    SqlExpression mask = sql.Constant(minusOne, complement.Type, complement.TypeMapping);
+                    return sql.Subtract(mask, operand);
+                }
+
+                if (node is SqlFunctionExpression { IsBuiltIn: true, Name: "LOCATE", Arguments.Count: 3 } locate)
+                {
+                    // OpenEdge accepts bound search text but requires a literal start offset.
+                    bool previous = this._inProjection;
+                    this._inProjection = true;
+                    SqlExpression offset = (SqlExpression)this.Visit(locate.Arguments[2]);
+                    this._inProjection = previous;
+                    node = locate.Update(null, [locate.Arguments[0], locate.Arguments[1], offset]);
+                }
+
+                if (node is SqlParameterExpression bytes && bytes.Type == typeof(byte[])
+                    && this.ReadParameter(bytes) is byte[] { Length: 0 } empty)
+                {
+                    // The wire driver binds an empty binary parameter as the byte 0x00.
+                    return sql.Constant(empty, bytes.Type, bytes.TypeMapping);
+                }
+
+                if ((this._inProjection || this._inBitwise) && node is SqlParameterExpression parameter)
                 {
                     // OpenEdge rejects placeholders even inside CAST and CASE in the
                     // SELECT list. Let EF's type mapping format and escape the literal.
@@ -135,7 +173,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return unary;
                 }
 
-                SqlExpression zero = this.IntegerLiteral(false);
+                SqlExpression zero = this.BooleanLiteral(unary.Operand, false);
                 return sql.Equal(unary.Operand, zero);
             }
 
@@ -159,7 +197,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return expression;
                 }
 
-                SqlExpression one = this.IntegerLiteral(true);
+                SqlExpression one = this.BooleanLiteral(expression, true);
                 return sql.Equal(expression, one);
             }
 
@@ -173,6 +211,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return sql.Case([clause], zero);
                 }
 
+                if (expression.TypeMapping?.Converter != null)
+                {
+                    // A bool converter owns its literals and parameter values (e.g. "Y"/"N").
+                    return expression;
+                }
+
                 object? value = expression switch
                 {
                     SqlParameterExpression parameter => this.ReadParameter(parameter),
@@ -181,6 +225,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 };
 
                 return value is bool boolean ? this.IntegerLiteral(boolean) : expression;
+            }
+
+            private SqlExpression BooleanLiteral(SqlExpression operand, bool value)
+            {
+                RelationalTypeMapping? mapping = operand.TypeMapping;
+                return mapping?.Converter == null
+                    ? this.IntegerLiteral(value)
+                    : sql.Constant(value, typeof(bool), mapping);
             }
 
             private SqlExpression IntegerLiteral(bool value)

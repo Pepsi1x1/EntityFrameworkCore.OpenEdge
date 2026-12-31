@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
@@ -23,6 +24,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             IReadOnlyList<SqlExpression> arguments,
             IDiagnosticsLogger<DbLoggerCategory.Query> logger)
         {
+            if (method.DeclaringType == typeof(Regex) && method.Name == nameof(Regex.IsMatch)
+                && arguments is [SqlExpression text, SqlConstantExpression { Value: string pattern }])
+            {
+                // SQL lacks a general regex engine. A literal search, optionally anchored
+                // to the start, has a direct LIKE equivalent. Leave regex syntax alone.
+                bool anchored = pattern.StartsWith('^');
+                string literal = anchored ? pattern[1..] : pattern;
+                if (Regex.Escape(literal) == literal)
+                {
+                    SqlExpression term = sql.Constant(literal);
+                    return this.LiteralLike(text, term, prefix: !anchored, suffix: true);
+                }
+            }
+
+            if (method.DeclaringType == typeof(Enumerable) && arguments.Count == 1
+                && arguments[0].Type == typeof(string)
+                && method.Name is nameof(Enumerable.FirstOrDefault) or nameof(Enumerable.LastOrDefault))
+            {
+                SqlExpression one = sql.Constant(1);
+                string function = method.Name == nameof(Enumerable.FirstOrDefault) ? "LEFT" : "RIGHT";
+                return sql.Function(function, [arguments[0], one], true, [true, false], typeof(char));
+            }
+
             if (method.DeclaringType != typeof(string))
             {
                 return null;
@@ -57,8 +81,35 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 return this.Substring(instance, arguments);
             }
 
-            // Do not silently ignore culture or StringComparison overloads.
-            if (signature[0].ParameterType != typeof(string))
+            if (method.Name is nameof(string.Trim) or nameof(string.TrimStart) or nameof(string.TrimEnd))
+            {
+                SqlExpression? characters = arguments[0] switch
+                {
+                    SqlConstantExpression { Value: char[] set } => sql.Constant(new string(set)),
+                    SqlExpression value when value.Type == typeof(char) => this.Character(value),
+                    _ => null
+                };
+                if (characters == null)
+                {
+                    return null;
+                }
+
+                SqlExpression result = instance;
+                if (method.Name != nameof(string.TrimEnd))
+                {
+                    result = this.Text("LTRIM", result, characters);
+                }
+
+                return method.Name == nameof(string.TrimStart)
+                    ? result
+                    : this.Text("RTRIM", result, characters);
+            }
+
+            if (signature[0].ParameterType == typeof(char))
+            {
+                arguments = arguments.Select(value => value.Type == typeof(char) ? this.Character(value) : value).ToArray();
+            }
+            else if (signature[0].ParameterType != typeof(string))
             {
                 return null;
             }
@@ -78,6 +129,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                     this.Text("REPLACE", instance, arguments[0], arguments[1]),
                 _ => null
             };
+        }
+
+        private SqlExpression Character(SqlExpression expression)
+        {
+            if (expression is SqlConstantExpression { Value: char value })
+            {
+                string character = value.ToString();
+                return sql.Constant(character);
+            }
+
+            return sql.Convert(expression, typeof(string));
         }
 
         private SqlExpression LiteralLike(SqlExpression input, SqlExpression value, bool prefix, bool suffix)
@@ -140,7 +202,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
         private SqlExpression Substring(SqlExpression input, IReadOnlyList<SqlExpression> arguments)
         {
             SqlExpression one = sql.Constant(1);
-            SqlExpression start = sql.Add(arguments[0], one);
+            SqlExpression index = sql.Add(arguments[0], one);
+            // The server can evaluate SUBSTRING before an adjacent length/position
+            // filter. Clamp arguments for rows that would otherwise raise error 7487.
+            SqlExpression start = sql.Function("GREATEST", [index, one], true, [true, false], typeof(int));
             SqlExpression length;
             if (arguments.Count == 2)
             {
@@ -150,7 +215,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             {
                 // OpenEdge pads the two-argument SUBSTRING with trailing spaces.
                 SqlExpression totalLength = this.Length(input);
-                length = sql.Subtract(totalLength, arguments[0]);
+                SqlExpression remaining = sql.Subtract(totalLength, arguments[0]);
+                SqlExpression zero = sql.Constant(0);
+                length = sql.Function("GREATEST", [remaining, zero], true, [true, false], typeof(int));
             }
 
             return this.Text("SUBSTRING", input, start, length);
@@ -161,15 +228,25 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             SqlExpression zero = sql.Constant(0);
             SqlExpression one = sql.Constant(1);
             SqlExpression start = arguments.Count == 2 ? arguments[1] : zero;
+            if (start is SqlParameterExpression)
+            {
+                start = sql.Convert(start, typeof(int));
+            }
+
             SqlExpression offset = sql.Add(start, one);
             SqlExpression position = sql.Function(
                 "LOCATE", [arguments[0], input, offset], true, [true, true, true], typeof(int));
 
             // LOCATE uses 1-based indexes and treats an empty search as the end of the input.
+            SqlExpression index = sql.Subtract(position, one);
+            // Keep CASE even for a constant search string. OpenEdge's constant
+            // folding raises an internal error for a naked LOCATE(...) - 1.
+            SqlExpression emptyIndex = arguments[0] is SqlConstantExpression { Value: string { Length: > 0 } }
+                ? zero
+                : start;
             SqlExpression length = this.Length(arguments[0]);
             SqlExpression empty = sql.Equal(length, zero);
-            CaseWhenClause emptySearch = new CaseWhenClause(empty, start);
-            SqlExpression index = sql.Subtract(position, one);
+            CaseWhenClause emptySearch = new CaseWhenClause(empty, emptyIndex);
             return sql.Case([emptySearch], index);
         }
 
