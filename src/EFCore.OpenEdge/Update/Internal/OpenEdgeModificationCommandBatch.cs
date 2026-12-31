@@ -117,6 +117,11 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
 
         private void BindValue(IColumnModification column, string name, object? value)
         {
+            if (OpenEdgeUpdateSqlGenerator.RequiresEmptyBinaryLiteral(column, value))
+            {
+                return;
+            }
+
             string parameterName = base.Dependencies.SqlGenerationHelper.GenerateParameterName(name);
             base.RelationalCommandBuilder.AddParameter(name, parameterName, column.TypeMapping!, column.IsNullable);
             base.ParameterValues[name] = value;
@@ -137,12 +142,21 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
             string separator = string.Empty;
             foreach (IColumnModification key in command.ColumnModifications.Where(column => column.IsKey))
             {
+                string column = helper.DelimitIdentifier(key.ColumnName);
+                builder.Append($"{separator}{column} = ");
+                separator = " AND ";
+
+                object? value = key.UseOriginalValueParameter ? key.OriginalValue : key.Value;
+                if (OpenEdgeUpdateSqlGenerator.RequiresEmptyBinaryLiteral(key, value))
+                {
+                    builder.Append(OpenEdgeUpdateSqlGenerator.EMPTY_BINARY);
+                    continue;
+                }
+
                 string name = key.UseOriginalValueParameter ? key.OriginalParameterName! : key.ParameterName!;
                 string parameterName = helper.GenerateParameterName(name);
-                string column = helper.DelimitIdentifier(key.ColumnName);
-                builder.Append($"{separator}{column} = ?");
+                builder.Append("?");
                 builder.AddParameter(name, parameterName, key.TypeMapping!, key.IsNullable);
-                separator = " AND ";
             }
 
             return builder.Build();

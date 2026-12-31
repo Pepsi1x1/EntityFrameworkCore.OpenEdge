@@ -4,6 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
 namespace EntityFrameworkCore.OpenEdge.Update
@@ -69,6 +71,79 @@ namespace EntityFrameworkCore.OpenEdge.Update
         {
             base.AppendNextSequenceValueOperation(commandStringBuilder, name, schema);
             commandStringBuilder.Append(" FROM SYSPROGRESS.SYSCALCTABLE");
+        }
+
+        // DataDirect binds a zero-length VARBINARY as a single zero byte. Use a literal only
+        // for this case, including when an EF converter produces an empty byte array.
+        internal const string EMPTY_BINARY = "x''";
+
+        internal static bool RequiresEmptyBinaryLiteral(IColumnModification column, object? value)
+        {
+            if (column.TypeMapping is not OpenEdgeBinaryTypeMapping binary
+                || !binary.StoreTypeNameBase.Equals("varbinary", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            object? bytes = binary.Converter == null ? value : binary.Converter.ConvertToProvider(value);
+            return bytes is byte[] { Length: 0 };
+        }
+
+        /// <inheritdoc />
+        protected override void AppendValues(
+            StringBuilder commandStringBuilder, string name, string? schema, IReadOnlyList<IColumnModification> operations)
+        {
+            if (operations.Count == 0)
+            {
+                return;
+            }
+
+            commandStringBuilder.Append('(');
+            string separator = string.Empty;
+            foreach (IColumnModification column in operations)
+            {
+                commandStringBuilder.Append(separator);
+                if (column.IsWrite)
+                {
+                    this.AppendUpdateColumnValue(base.SqlGenerationHelper, column, commandStringBuilder, name, schema);
+                }
+                else
+                {
+                    commandStringBuilder.Append("DEFAULT");
+                }
+
+                separator = ", ";
+            }
+
+            commandStringBuilder.Append(')');
+        }
+
+        /// <inheritdoc />
+        protected override void AppendUpdateColumnValue(
+            ISqlGenerationHelper helper, IColumnModification column, StringBuilder builder, string name, string? schema)
+        {
+            if (column.UseCurrentValueParameter && RequiresEmptyBinaryLiteral(column, column.Value))
+            {
+                builder.Append(EMPTY_BINARY);
+                return;
+            }
+
+            base.AppendUpdateColumnValue(helper, column, builder, name, schema);
+        }
+
+        /// <inheritdoc />
+        protected override void AppendWhereCondition(
+            StringBuilder builder, IColumnModification column, bool useOriginalValue)
+        {
+            object? value = useOriginalValue ? column.OriginalValue : column.Value;
+            if (column.UseParameter && RequiresEmptyBinaryLiteral(column, value))
+            {
+                base.SqlGenerationHelper.DelimitIdentifier(builder, column.ColumnName);
+                builder.Append(" = ").Append(EMPTY_BINARY);
+                return;
+            }
+
+            base.AppendWhereCondition(builder, column, useOriginalValue);
         }
 
         private static IReadOnlyList<IColumnModification> GetWrites(IReadOnlyModificationCommand command)

@@ -1,0 +1,57 @@
+using System;
+using System.Data.Common;
+using System.IO;
+using System.Linq.Expressions;
+using System.Reflection;
+using System.Text;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
+{
+    /// <summary>Maps EF structural JSON documents to OpenEdge character large objects.</summary>
+    internal sealed class OpenEdgeJsonTypeMapping : StructuralJsonTypeMapping
+    {
+        private static readonly MethodInfo ReadString = typeof(DbDataReader)
+            .GetMethod(nameof(DbDataReader.GetString), [typeof(int)])!;
+
+        internal OpenEdgeJsonTypeMapping()
+            : base("clob", typeof(JsonTypePlaceholder), System.Data.DbType.String)
+        {
+        }
+
+        private OpenEdgeJsonTypeMapping(RelationalTypeMappingParameters parameters)
+            : base(parameters)
+        {
+        }
+
+        /// <inheritdoc />
+        public override MethodInfo GetDataReaderMethod() => ReadString;
+
+        /// <inheritdoc />
+        public override Expression CustomizeDataReaderExpression(Expression expression)
+            => Expression.Call(typeof(OpenEdgeJsonTypeMapping), nameof(ReadDocument), null, expression);
+
+        protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters parameters)
+            => new OpenEdgeJsonTypeMapping(parameters);
+
+        protected override string GenerateNonNullSqlLiteral(object value)
+        {
+            string json = (string)value;
+            string escaped = json.Replace("'", "''", StringComparison.Ordinal);
+            return $"'{escaped}'";
+        }
+
+        // ODBC returns CLOBs as text, while EF's structural JSON materializer consumes a UTF-8 stream.
+        private static MemoryStream ReadDocument(string json)
+        {
+            if (json.Length == 0)
+            {
+                throw new InvalidOperationException(RelationalStrings.JsonEmptyString);
+            }
+
+            byte[] document = Encoding.UTF8.GetBytes(json);
+            return new MemoryStream(document, writable: false);
+        }
+    }
+}

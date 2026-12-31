@@ -39,6 +39,9 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
                 new object[] { typeof(short), "smallint", DbType.Int16 },
                 new object[] { typeof(sbyte), "tinyint", DbType.Int16 },
                 new object[] { typeof(byte), "smallint", DbType.Int16 },
+                new object[] { typeof(ushort), "integer", DbType.Int32 },
+                new object[] { typeof(uint), "bigint", null },
+                new object[] { typeof(ulong), "decimal(20,0)", DbType.Decimal },
                 new object[] { typeof(bool), "bit", null },
                 new object[] { typeof(DateOnly), "date", DbType.Date },
                 new object[] { typeof(DateTime), "timestamp", DbType.DateTime },
@@ -69,6 +72,31 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
             {
                 result.DbType.Should().Be(expectedDbType.Value);
             }
+        }
+
+        /// <summary>Unsigned values must survive conversion even above the equivalent signed type's range.</summary>
+        [Theory]
+        [InlineData(ushort.MaxValue)]
+        [InlineData(uint.MaxValue)]
+        [InlineData(ulong.MaxValue)]
+        public void UnsignedMaximumRoundTripsThroughProvider(object maximum)
+        {
+            Type type = maximum.GetType();
+            RelationalTypeMapping mapping = this._typeMappingSource.GetMapping(type);
+            object stored = mapping.Converter.ConvertToProvider(maximum);
+            object restored = mapping.Converter.ConvertFromProvider(stored);
+
+            Assert.Equal(maximum, restored);
+        }
+
+        /// <summary>Unbounded binary keys must use an indexable type in OpenEdge.</summary>
+        [Fact]
+        public void BinaryKeyUsesIndexableVarbinary()
+        {
+            RelationalTypeMapping mapping = this._typeMappingSource.FindMapping(typeof(byte[]), storeTypeName: null, keyOrIndex: true);
+
+            Assert.Equal("varbinary(255)", mapping.StoreType);
+            Assert.Equal(255, mapping.Size);
         }
 
         public static IEnumerable<object[]> StoreTypeMappingData =>

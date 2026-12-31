@@ -59,6 +59,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         private readonly OpenEdgeBinaryTypeMapping _binary = new OpenEdgeBinaryTypeMapping("binary");
         private readonly OpenEdgeBinaryTypeMapping _blob = new OpenEdgeBinaryTypeMapping("blob");
+        private readonly OpenEdgeJsonTypeMapping _json = new OpenEdgeJsonTypeMapping();
         private readonly StringTypeMapping _clob = new StringTypeMapping("clob", DbType.AnsiString);
 
         private readonly FloatTypeMapping _float = new FloatTypeMapping("real");
@@ -80,6 +81,11 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             ShortTypeMapping tiny = new ShortTypeMapping("tinyint", DbType.Int16);
             ValueConverter<sbyte, short> signed = new ValueConverter<sbyte, short>(value => value, value => checked((sbyte)value));
             ValueConverter<byte, short> unsigned = new ValueConverter<byte, short>(value => value, value => checked((byte)value));
+            // The next wider signed representation preserves unsigned ranges and sort order.
+            ValueConverter<ushort, int> unsignedShort = new ValueConverter<ushort, int>(value => value, value => checked((ushort)value));
+            ValueConverter<uint, long> unsignedInt = new ValueConverter<uint, long>(value => value, value => checked((uint)value));
+            ValueConverter<ulong, decimal> unsignedLong = new ValueConverter<ulong, decimal>(value => value, value => checked((ulong)value));
+            DecimalTypeMapping unsignedLongStore = new DecimalTypeMapping("decimal(20,0)", DbType.Decimal, 20, 0);
             RelationalTypeMapping tinyint = (RelationalTypeMapping)tiny.WithComposedConverter(signed);
             // Mapping for code first scenarios.
             // Used when EF Core knows the .NET type and needs to determine the database type
@@ -94,6 +100,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { typeof(bool), _boolean },
                     { typeof(sbyte), tinyint },
                     { typeof(byte), (RelationalTypeMapping)this._smallint.WithComposedConverter(unsigned) },
+                    { typeof(ushort), (RelationalTypeMapping)this._integer.WithComposedConverter(unsignedShort) },
+                    { typeof(uint), (RelationalTypeMapping)this._bigint.WithComposedConverter(unsignedInt) },
+                    { typeof(ulong), (RelationalTypeMapping)unsignedLongStore.WithComposedConverter(unsignedLong) },
                     { typeof(byte[]), new OpenEdgeBinaryTypeMapping($"blob({LOB_MAX_SIZE})") },
                     { typeof(double), _double },
                     { typeof(DateTimeOffset), _timestampTimezone },
@@ -174,6 +183,12 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             // Base type name (e.g., "varchar")
             var storeTypeNameBase = mappingInfo.StoreTypeNameBase;
 
+            if (clrType == typeof(JsonTypePlaceholder)
+                && (storeTypeName == null || string.Equals(storeTypeNameBase, "clob", StringComparison.OrdinalIgnoreCase)))
+            {
+                return this._json;
+            }
+
             if (clrType == typeof(byte) && (string.Equals(storeTypeNameBase, "smallint", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(storeTypeNameBase, "tinyint", StringComparison.OrdinalIgnoreCase)))
             {
@@ -198,9 +213,10 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 return new DecimalTypeMapping($"decimal({precision},{scale})", DbType.Decimal, precision, scale);
             }
 
-            if (clrType == typeof(byte[]) && storeTypeName == null && mappingInfo.Size is > 0)
+            // LOBs cannot back a primary key or index in OpenEdge.
+            if (clrType == typeof(byte[]) && storeTypeName == null && (mappingInfo.Size is > 0 || mappingInfo.IsKeyOrIndex))
             {
-                int length = mappingInfo.Size.Value;
+                int length = mappingInfo.Size ?? 255;
                 return length > VARCHAR_MAX_SIZE
                     ? new OpenEdgeBinaryTypeMapping($"blob({length})", length)
                     : new OpenEdgeBinaryTypeMapping($"varbinary({length})", length);
