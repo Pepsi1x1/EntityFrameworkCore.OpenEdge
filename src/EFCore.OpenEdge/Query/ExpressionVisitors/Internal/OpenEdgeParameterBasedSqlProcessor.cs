@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 {
     /// <summary>
-    /// Inlines the values that OpenEdge requires as literals after EF has processed SQL nullability.
+    /// Applies OpenEdge SQL rules after EF has expanded parameters and processed nullability.
     /// </summary>
     public class OpenEdgeParameterBasedSqlProcessor : RelationalParameterBasedSqlProcessor
     {
@@ -24,7 +25,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         public override Expression Process(Expression queryExpression, ParametersCacheDecorator parametersDecorator)
         {
             Expression processed = base.Process(queryExpression, parametersDecorator);
-            ParameterInliningVisitor visitor = new ParameterInliningVisitor(
+            OpenEdgeSqlExpressionVisitor visitor = new OpenEdgeSqlExpressionVisitor(
                 base.Dependencies.SqlExpressionFactory,
                 base.Dependencies.TypeMappingSource,
                 parametersDecorator);
@@ -32,40 +33,64 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             return visitor.Visit(processed);
         }
 
-        private sealed class ParameterInliningVisitor(
-            ISqlExpressionFactory sqlExpressionFactory,
-            IRelationalTypeMappingSource typeMappingSource,
+        private sealed class OpenEdgeSqlExpressionVisitor(
+            ISqlExpressionFactory sql,
+            IRelationalTypeMappingSource mappings,
             ParametersCacheDecorator parameters) : ExpressionVisitor
         {
+            private bool _inProjection;
+
             protected override Expression VisitExtension(Expression node)
             {
+                if (node is ProjectionExpression projection)
+                {
+                    bool previous = this._inProjection;
+                    this._inProjection = true;
+                    Expression result = base.VisitExtension(projection);
+                    this._inProjection = previous;
+                    return result;
+                }
+
+                if (this._inProjection && node is SqlParameterExpression parameter)
+                {
+                    // OpenEdge rejects placeholders even inside CAST and CASE in the
+                    // SELECT list. Let EF's type mapping format and escape the literal.
+                    object? value = this.ReadParameter(parameter);
+                    return sql.Constant(value, parameter.Type, parameter.TypeMapping);
+                }
+
                 if (node is ShapedQueryExpression shapedQuery)
                 {
                     Expression query = this.Visit(shapedQuery.QueryExpression);
                     return shapedQuery.Update(query, shapedQuery.ShaperExpression);
                 }
 
-                // Visit children first so subqueries get their own paging values.
+                // At this point predicates, scalar expressions and projections have a
+                // definite SQL context, including when nested in a navigation subquery.
                 Expression visited = base.VisitExtension(node);
                 return visited switch
                 {
-                    SelectExpression select => this.InlinePagination(select),
-                    SqlBinaryExpression { OperatorType: ExpressionType.Equal or ExpressionType.NotEqual } comparison
-                        when comparison.Left.Type == typeof(bool) && comparison.Right.Type == typeof(bool)
-                        => this.InlineBooleanComparison(comparison),
+                    SelectExpression select => this.ProcessSelect(select),
+                    SqlBinaryExpression binary => this.ProcessBinary(binary),
+                    SqlUnaryExpression { OperatorType: ExpressionType.Not } unary
+                        when unary.Type == typeof(bool) => this.ProcessNegation(unary),
+                    CaseExpression { Operand: null } conditional => this.ProcessCase(conditional),
                     _ => visited
                 };
             }
 
-            private SelectExpression InlinePagination(SelectExpression select)
+            private SelectExpression ProcessSelect(SelectExpression select)
             {
                 SqlExpression? offset = this.InlinePageValue(select.Offset);
                 SqlExpression? limit = this.InlinePageValue(select.Limit);
+                SqlExpression? predicate = select.Predicate == null ? null : this.AsPredicate(select.Predicate);
+                SqlExpression? having = select.Having == null ? null : this.AsPredicate(select.Having);
+
                 return select.Update(
                     select.Tables,
-                    select.Predicate,
+                    predicate,
                     select.GroupBy,
-                    select.Having,
+                    having,
                     select.Projection,
                     select.Orderings,
                     offset,
@@ -80,18 +105,74 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 }
 
                 object value = this.ReadParameter(parameter) ?? 0;
-                return sqlExpressionFactory.Constant(value, parameter.TypeMapping);
+                return sql.Constant(value, parameter.TypeMapping);
             }
 
-            private SqlBinaryExpression InlineBooleanComparison(SqlBinaryExpression comparison)
+            private SqlExpression ProcessBinary(SqlBinaryExpression binary)
             {
-                SqlExpression left = this.InlineBoolean(comparison.Left);
-                SqlExpression right = this.InlineBoolean(comparison.Right);
-                return comparison.Update(left, right);
+                if (binary.OperatorType is ExpressionType.AndAlso or ExpressionType.OrElse)
+                {
+                    SqlExpression left = this.AsPredicate(binary.Left);
+                    SqlExpression right = this.AsPredicate(binary.Right);
+                    return binary.Update(left, right);
+                }
+
+                if (binary.OperatorType is not (ExpressionType.Equal or ExpressionType.NotEqual)
+                    || binary.Left.Type != typeof(bool) || binary.Right.Type != typeof(bool))
+                {
+                    return binary;
+                }
+
+                SqlExpression leftValue = this.AsBitValue(binary.Left);
+                SqlExpression rightValue = this.AsBitValue(binary.Right);
+                return binary.Update(leftValue, rightValue);
             }
 
-            private SqlExpression InlineBoolean(SqlExpression expression)
+            private SqlExpression ProcessNegation(SqlUnaryExpression unary)
             {
+                if (OpenEdgeSearchCondition.IsPredicate(unary.Operand))
+                {
+                    return unary;
+                }
+
+                SqlExpression zero = this.IntegerLiteral(false);
+                return sql.Equal(unary.Operand, zero);
+            }
+
+            private CaseExpression ProcessCase(CaseExpression conditional)
+            {
+                CaseWhenClause[] cases = new CaseWhenClause[conditional.WhenClauses.Count];
+                for (int i = 0; i < cases.Length; i++)
+                {
+                    CaseWhenClause clause = conditional.WhenClauses[i];
+                    SqlExpression test = this.AsPredicate(clause.Test);
+                    cases[i] = new CaseWhenClause(test, clause.Result);
+                }
+
+                return conditional.Update(null, cases, conditional.ElseResult);
+            }
+
+            private SqlExpression AsPredicate(SqlExpression expression)
+            {
+                if (OpenEdgeSearchCondition.IsPredicate(expression))
+                {
+                    return expression;
+                }
+
+                SqlExpression one = this.IntegerLiteral(true);
+                return sql.Equal(expression, one);
+            }
+
+            private SqlExpression AsBitValue(SqlExpression expression)
+            {
+                if (OpenEdgeSearchCondition.IsPredicate(expression))
+                {
+                    SqlExpression one = this.IntegerLiteral(true);
+                    SqlExpression zero = this.IntegerLiteral(false);
+                    CaseWhenClause clause = new CaseWhenClause(expression, one);
+                    return sql.Case([clause], zero);
+                }
+
                 object? value = expression switch
                 {
                     SqlParameterExpression parameter => this.ReadParameter(parameter),
@@ -99,14 +180,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     _ => null
                 };
 
-                if (value is not bool boolean)
-                {
-                    return expression;
-                }
+                return value is bool boolean ? this.IntegerLiteral(boolean) : expression;
+            }
 
-                int literal = boolean ? 1 : 0;
-                RelationalTypeMapping mapping = typeMappingSource.GetMapping(typeof(int));
-                return sqlExpressionFactory.Constant(literal, mapping);
+            private SqlExpression IntegerLiteral(bool value)
+            {
+                RelationalTypeMapping mapping = mappings.GetMapping(typeof(int));
+                return sql.Constant(value ? 1 : 0, mapping);
             }
 
             private object? ReadParameter(SqlParameterExpression parameter)

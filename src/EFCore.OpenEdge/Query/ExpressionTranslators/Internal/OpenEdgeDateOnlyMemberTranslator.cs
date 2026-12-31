@@ -1,5 +1,8 @@
+#nullable enable
+
 using System;
 using System.Reflection;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -7,98 +10,78 @@ using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 {
     /// <summary>
-    /// Translates DateOnly member access to OpenEdge SQL functions.
-    /// Handles properties like Year, Month, Day, DayOfYear, and DayOfWeek.
+    /// Translates date and time components and normalizes their OpenEdge result types.
     /// </summary>
-    public class OpenEdgeDateOnlyMemberTranslator : IMemberTranslator
+    public class OpenEdgeDateOnlyMemberTranslator(ISqlExpressionFactory sql) : IMemberTranslator
     {
-        private readonly ISqlExpressionFactory _sqlExpressionFactory;
-
-        private static readonly PropertyInfo _yearProperty = typeof(DateOnly).GetRuntimeProperty(nameof(DateOnly.Year))!;
-        private static readonly PropertyInfo _monthProperty = typeof(DateOnly).GetRuntimeProperty(nameof(DateOnly.Month))!;
-        private static readonly PropertyInfo _dayProperty = typeof(DateOnly).GetRuntimeProperty(nameof(DateOnly.Day))!;
-        private static readonly PropertyInfo _dayOfYearProperty = typeof(DateOnly).GetRuntimeProperty(nameof(DateOnly.DayOfYear))!;
-        private static readonly PropertyInfo _dayOfWeekProperty = typeof(DateOnly).GetRuntimeProperty(nameof(DateOnly.DayOfWeek))!;
-
-        public OpenEdgeDateOnlyMemberTranslator(ISqlExpressionFactory sqlExpressionFactory)
-        {
-            _sqlExpressionFactory = sqlExpressionFactory;
-        }
-
-        #nullable enable
+        /// <inheritdoc />
         public virtual SqlExpression? Translate(
             SqlExpression? instance,
             MemberInfo member,
             Type returnType,
-            IDiagnosticsLogger<Microsoft.EntityFrameworkCore.DbLoggerCategory.Query> logger)
+            IDiagnosticsLogger<DbLoggerCategory.Query> logger)
         {
-            if (instance?.Type != typeof(DateOnly) && instance?.Type != typeof(DateOnly?))
+            Type? type = member.DeclaringType;
+            if (type != typeof(DateOnly) && type != typeof(DateTime) && type != typeof(TimeOnly))
             {
                 return null;
             }
 
-            // Year property
-            if (member.Equals(_yearProperty))
+            if (instance == null)
             {
-                return _sqlExpressionFactory.Function(
-                    "YEAR",
-                    [instance],
-                    nullable: true,
-                    argumentsPropagateNullability: [true],
-                    returnType);
+                return member.Name switch
+                {
+                    nameof(DateTime.Now) => sql.Function("NOW", [], false, [], typeof(DateTime)),
+                    nameof(DateTime.Today) => sql.Function("CURDATE", [], false, [], typeof(DateTime)),
+                    _ => null
+                };
             }
 
-            // Month property
-            if (member.Equals(_monthProperty))
+            if (member.Name == nameof(DateTime.Date))
             {
-                return _sqlExpressionFactory.Function(
-                    "MONTH",
-                    [instance],
-                    nullable: true,
-                    argumentsPropagateNullability: [true],
-                    returnType);
+                SqlExpression date = sql.Convert(instance, typeof(DateOnly));
+                return sql.Convert(date, typeof(DateTime));
             }
 
-            // Day property - OpenEdge uses DAYOFMONTH instead of DAY
-            if (member.Equals(_dayProperty))
+            if (member.Name == nameof(DateTime.TimeOfDay))
             {
-                return _sqlExpressionFactory.Function(
-                    "DAYOFMONTH",
-                    [instance],
-                    nullable: true,
-                    argumentsPropagateNullability: [true],
-                    returnType);
+                return sql.Convert(instance, typeof(TimeSpan));
             }
 
-            // DayOfYear property
-            if (member.Equals(_dayOfYearProperty))
+            string? function = member.Name switch
             {
-                return _sqlExpressionFactory.Function(
-                    "DAYOFYEAR",
-                    [instance],
-                    nullable: true,
-                    argumentsPropagateNullability: [true],
-                    returnType);
+                nameof(DateOnly.Year) => "YEAR",
+                nameof(DateOnly.Month) => "MONTH",
+                nameof(DateOnly.Day) => "DAYOFMONTH",
+                nameof(DateOnly.DayOfYear) => "DAYOFYEAR",
+                nameof(DateOnly.DayOfWeek) => "DAYOFWEEK",
+                nameof(DateTime.Hour) => "HOUR",
+                nameof(DateTime.Minute) => "MINUTE",
+                nameof(DateTime.Second) => "SECOND",
+                _ => null
+            };
+
+            if (function == null)
+            {
+                return null;
             }
 
-            // DayOfWeek property - OpenEdge uses DAYOFWEEK which returns 1-7 (Sunday=1)
-            // .NET DayOfWeek enum is 0-6 (Sunday=0), so we need to subtract 1
-            if (member.Equals(_dayOfWeekProperty))
+            // The wire protocol returns Int16 for all these functions except DAYOFYEAR.
+            Type resultType = function == "DAYOFYEAR" ? typeof(int) : typeof(short);
+            SqlExpression value = sql.Function(function, [instance], true, [true], resultType);
+            if (resultType == typeof(short))
             {
-                var dayOfWeekFunc = _sqlExpressionFactory.Function(
-                    "DAYOFWEEK",
-                    [instance],
-                    nullable: true,
-                    argumentsPropagateNullability: [true],
-                    typeof(int));
-
-                // Subtract 1 to match .NET DayOfWeek enum values
-                return _sqlExpressionFactory.Subtract(
-                    dayOfWeekFunc,
-                    _sqlExpressionFactory.Constant(1));
+                value = sql.Convert(value, typeof(int));
             }
 
-            return null;
+            if (member.Name == nameof(DateOnly.DayOfWeek))
+            {
+                // Sunday is 1 in OpenEdge and 0 in System.DayOfWeek.
+                SqlExpression one = sql.Constant(1);
+                return sql.Subtract(value, one);
+            }
+
+            return value;
         }
     }
 }

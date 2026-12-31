@@ -1,15 +1,23 @@
+#nullable enable
+
 using System;
 using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 {
+    /// <summary>
+    /// Renders EF's relational expressions using OpenEdge SQL and positional ODBC bindings.
+    /// </summary>
     public class OpenEdgeSqlGenerator : QuerySqlGenerator
     {
-        private bool _existsConditional;
+        private const string SINGLE_ROW_SOURCE = " FROM SYSPROGRESS.SYSCALCTABLE";
         private readonly IRelationalTypeMappingSource _typeMappingSource;
+        private bool _insideCase;
+        private TableExpression? _writeTarget;
 
         /// <inheritdoc />
         public OpenEdgeSqlGenerator(
@@ -18,6 +26,50 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             : base(dependencies)
         {
             this._typeMappingSource = typeMappingSource;
+        }
+
+        protected override Expression VisitDelete(DeleteExpression deleteExpression)
+        {
+            this._writeTarget = deleteExpression.Table;
+            Expression result = base.VisitDelete(deleteExpression);
+            this._writeTarget = null;
+            return result;
+        }
+
+        protected override Expression VisitUpdate(UpdateExpression updateExpression)
+        {
+            this._writeTarget = updateExpression.Table;
+            Expression result = base.VisitUpdate(updateExpression);
+            this._writeTarget = null;
+            return result;
+        }
+
+        protected override Expression VisitTable(TableExpression tableExpression)
+        {
+            // OpenEdge accepts table aliases in SELECT, but rejects them on a DML target.
+            if (tableExpression != this._writeTarget)
+            {
+                return base.VisitTable(tableExpression);
+            }
+
+            ISqlGenerationHelper helper = base.Dependencies.SqlGenerationHelper;
+            string name = helper.DelimitIdentifier(tableExpression.Name, tableExpression.Schema);
+            base.Sql.Append(name);
+            return tableExpression;
+        }
+
+        protected override Expression VisitColumn(ColumnExpression columnExpression)
+        {
+            if (this._writeTarget == null || columnExpression.TableAlias != this._writeTarget.Alias)
+            {
+                return base.VisitColumn(columnExpression);
+            }
+
+            ISqlGenerationHelper helper = base.Dependencies.SqlGenerationHelper;
+            string table = helper.DelimitIdentifier(this._writeTarget.Name);
+            string column = helper.DelimitIdentifier(columnExpression.Name);
+            base.Sql.Append(table).Append(".").Append(column);
+            return columnExpression;
         }
 
         protected override Expression VisitSqlParameter(SqlParameterExpression parameter)
@@ -34,168 +86,199 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return parameter;
         }
 
-        protected override Expression VisitConditional(ConditionalExpression conditionalExpression)
+        protected override Expression VisitSqlBinary(SqlBinaryExpression binary)
         {
-            var visitConditional = base.VisitConditional(conditionalExpression);
-
-            // OpenEdge requires that SELECT statements always include a table,
-            // so we SELECT from the _File metaschema table that always exists,
-            // selecting a single row that we know will always exist; the metaschema
-            // record for the _File metaschema table itself.
-            if (_existsConditional)
-                Sql.Append(@" FROM pub.""_File"" f WHERE f.""_File-Name"" = '_File'");
-
-            _existsConditional = false;
-
-            return visitConditional;
-        }
-
-        // TODO: Double check that this is still needed and create this functionality in an appropriate location
-        // protected override Expression VisitExists(ExistsExpression existsExpression)
-        // {
-        //     // Your OpenEdge-specific EXISTS logic here
-        //     // OpenEdge does not support WHEN EXISTS, only WHERE EXISTS
-        //     // We need to SELECT 1 using WHERE EXISTS, then compare
-        //     // the result to 1 to satisfy the conditional.
-        //
-        //     // OpenEdge requires that SELECT statements always include a table,
-        //     // so we SELECT from the _File metaschema table that always exists,
-        //     // selecting a single row that we know will always exist; the metaschema
-        //     // record for the _File metaschema table itself.
-        //     Sql.AppendLine(@"(SELECT 1 FROM pub.""_File"" f WHERE f.""_File-Name"" = '_File' AND EXISTS (");
-        //
-        //     using (Sql.Indent())
-        //     {
-        //         Visit(existsExpression.Subquery);
-        //     }
-        //
-        //     Sql.Append(")) = 1");
-        //
-        //     _existsConditional = true;
-        //
-        //     return existsExpression;
-        // }
-
-        protected override void GenerateTop(SelectExpression selectExpression)
-        {
-            // OpenEdge: TOP clause cannot be combined with OFFSET/FETCH clauses
-            // Only use TOP if there's no limit/offset that will be handled by GenerateLimitOffset
-            // TOP is only used when there's a limit but no offset, and we're not using OFFSET/FETCH
-            
-            // Don't generate TOP - let GenerateLimitOffset handle all limit/offset cases
-            // This avoids the conflict between TOP and FETCH clauses
-        }
-
-        protected override void GenerateLimitOffset(SelectExpression selectExpression)
-        {
-            // https://docs.progress.com/bundle/openedge-sql-reference/page/OFFSET-and-FETCH-clauses.html
-            if (selectExpression.Offset != null || selectExpression.Limit != null)
+            Type type = binary.Type;
+            if ((type != typeof(int) && type != typeof(long))
+                || binary.OperatorType is not (ExpressionType.Modulo or ExpressionType.Divide))
             {
-                if (selectExpression.Offset != null)
+                return base.VisitSqlBinary(binary);
+            }
+
+            // OpenEdge divides integers as DECIMAL and implements integer remainder as
+            // MOD, returning BIGINT. Restore C#'s truncation and the original result type.
+            base.Sql.Append("CAST(");
+            if (binary.OperatorType == ExpressionType.Modulo)
+            {
+                base.Sql.Append("MOD(");
+                base.Visit(binary.Left);
+                base.Sql.Append(", ");
+                base.Visit(binary.Right);
+                base.Sql.Append(")");
+            }
+            else
+            {
+                base.VisitSqlBinary(binary);
+            }
+
+            base.Sql.Append(type == typeof(int) ? " AS INT)" : " AS BIGINT)");
+            return binary;
+        }
+
+        protected override string GetOperator(SqlBinaryExpression expression)
+        {
+            return expression.OperatorType == ExpressionType.Add && expression.Type == typeof(string)
+                ? " || "
+                : base.GetOperator(expression);
+        }
+
+        protected override void GeneratePseudoFromClause()
+        {
+            // Every SELECT needs a source, including scalar queries such as Any() and All().
+            base.Sql.Append(SINGLE_ROW_SOURCE);
+        }
+
+        protected override void GenerateLimitOffset(SelectExpression select)
+        {
+            if (select.Offset != null)
+            {
+                base.Sql.AppendLine().Append("OFFSET ");
+                base.Visit(select.Offset);
+                base.Sql.Append(" ROWS");
+            }
+
+            if (select.Limit != null)
+            {
+                if (select.Offset == null)
                 {
-                    Sql.AppendLine()
-                        .Append("OFFSET ");
-
-                    // OpenEdge requires literal values in OFFSET/FETCH, not parameters
-                    Visit(selectExpression.Offset);
-
-                    Sql.Append(" ROWS");
+                    base.Sql.AppendLine().Append("FETCH FIRST ");
+                }
+                else
+                {
+                    base.Sql.Append(" FETCH NEXT ");
                 }
 
-                if (selectExpression.Limit != null)
-                {
-                    if (selectExpression.Offset == null)
-                    {
-                        Sql.AppendLine();
-                    }
-                    else
-                    {
-                        Sql.Append(" ");
-                    }
-
-                    // Use FETCH FIRST when no offset, FETCH NEXT when there is an offset
-                    if (selectExpression.Offset == null)
-                    {
-                        Sql.Append("FETCH FIRST ");
-                    }
-                    else
-                    {
-                        Sql.Append("FETCH NEXT ");
-                    }
-
-                    // OpenEdge requires literal values in OFFSET/FETCH, not parameters
-                    Visit(selectExpression.Limit);
-
-                    Sql.Append(" ROWS ONLY");
-                }
+                base.Visit(select.Limit);
+                base.Sql.Append(" ROWS ONLY");
             }
         }
 
         protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
         {
-            // OpenEdge returns BIGINT for COUNT. LINQ Count reads Int32 while LongCount reads Int64.
-            if (sqlFunctionExpression.IsBuiltIn
-                && sqlFunctionExpression.Type == typeof(int)
-                && string.Equals(sqlFunctionExpression.Name, "COUNT", StringComparison.OrdinalIgnoreCase))
+            // EF supplies an Int32 zero for SUM's fallback even when SUM returns long.
+            // OpenEdge infers the width of COALESCE from its last argument, so casting
+            // the finished COALESCE would overflow before the cast can run.
+            if (sqlFunctionExpression is
+                {
+                    IsBuiltIn: true,
+                    Name: "COALESCE",
+                    Arguments: [SqlExpression value, SqlConstantExpression fallback]
+                } && value.Type == typeof(long))
             {
-                base.Sql.Append("CAST(");
-                base.VisitSqlFunction(sqlFunctionExpression);
-                base.Sql.Append(" AS INT)");
-                return sqlFunctionExpression;
+                RelationalTypeMapping mapping = this._typeMappingSource.GetMapping(typeof(long));
+                SqlUnaryExpression wideFallback = new SqlUnaryExpression(
+                    ExpressionType.Convert, fallback, typeof(long), mapping);
+                SqlFunctionExpression coalesce = sqlFunctionExpression.Update(null, [value, wideFallback]);
+                return base.VisitSqlFunction(coalesce);
             }
 
-            return base.VisitSqlFunction(sqlFunctionExpression);
+            // OpenEdge returns BIGINT for COUNT and DECIMAL for an integral SUM.
+            // Match the width of EF's typed ODBC read, preserving LongCount as BIGINT.
+            Type resultType = sqlFunctionExpression.Type;
+            string? cast = sqlFunctionExpression.Name switch
+            {
+                "COUNT" or "SUM" when resultType == typeof(int) => "INT",
+                "SUM" when resultType == typeof(long) => "BIGINT",
+                _ => null
+            };
+
+            if (!sqlFunctionExpression.IsBuiltIn || cast == null)
+            {
+                return base.VisitSqlFunction(sqlFunctionExpression);
+            }
+
+            base.Sql.Append("CAST(");
+            base.VisitSqlFunction(sqlFunctionExpression);
+            base.Sql.Append(" AS ").Append(cast).Append(")");
+            return sqlFunctionExpression;
         }
 
-        protected override Expression VisitConstant(ConstantExpression constantExpression)
+        protected override Expression VisitProjection(ProjectionExpression projection)
         {
-            // Handle DateTime values with OpenEdge-specific format
-            if ((constantExpression.Type == typeof(DateTime) || constantExpression.Type == typeof(DateTime?))
-                && constantExpression.Value != null)
+            SqlExpression value = projection.Expression;
+            if (value.Type != typeof(bool))
             {
-                var dateTime = (DateTime)constantExpression.Value;
-                Sql.Append($"{{ ts '{dateTime:yyyy-MM-dd HH:mm:ss}' }}");
+                return base.VisitProjection(projection);
+            }
+
+            if (value is ColumnExpression { IsNullable: true })
+            {
+                // Preserve NULL independently of true and false on nullable BIT columns.
+                base.Sql.Append("CAST(");
+                base.Visit(value);
+                base.Sql.Append(" AS INT)");
             }
             else
-                base.VisitConstant(constantExpression);
-            
-            return constantExpression;
+            {
+                base.Sql.Append("CASE WHEN ");
+                bool previous = this._insideCase;
+                this._insideCase = true;
+                base.Visit(value);
+                this._insideCase = previous;
+                if (!OpenEdgeSearchCondition.IsPredicate(value))
+                {
+                    base.Sql.Append(" = 1");
+                }
+
+                base.Sql.Append(" THEN 1 ELSE 0 END");
+            }
+
+            if (!string.IsNullOrEmpty(projection.Alias))
+            {
+                string alias = base.Dependencies.SqlGenerationHelper.DelimitIdentifier(projection.Alias);
+                base.Sql.Append(" AS ").Append(alias);
+            }
+
+            return projection;
         }
 
-        protected override Expression VisitProjection(ProjectionExpression projectionExpression)
+        protected override Expression VisitCase(CaseExpression expression)
         {
-            // OpenEdge doesn't support boolean expressions directly in SELECT clauses.
-            // They must be wrapped in CASE statements: CASE WHEN condition THEN 1 ELSE 0 END
-            if (projectionExpression.Expression.Type == typeof(bool))
+            bool previous = this._insideCase;
+            this._insideCase = true;
+            Expression visited = base.VisitCase(expression);
+            this._insideCase = previous;
+            return visited;
+        }
+
+        protected override void GenerateExists(ExistsExpression expression, bool negated)
+        {
+            if (!this._insideCase)
             {
-                Sql.Append("CASE WHEN ");
-                
-                // If it's already a comparison expression, use it as-is
-                // Otherwise, we need to compare it with 1 (for boolean columns stored as integers)
-                if (projectionExpression.Expression is SqlBinaryExpression)
-                {
-                    Visit(projectionExpression.Expression);
-                }
-                else
-                {
-                    Visit(projectionExpression.Expression);
-                    Sql.Append(" = 1");
-                }
-                
-                Sql.Append(" THEN 1 ELSE 0 END");
-                
-                // Handle alias if present
-                if (!string.IsNullOrEmpty(projectionExpression.Alias))
-                {
-                    Sql.Append(" AS ");
-                    Sql.Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(projectionExpression.Alias));
-                }
-                
-                return projectionExpression;
+                base.GenerateExists(expression, negated);
+                return;
             }
-            
-            // For non-boolean expressions, use the base implementation
-            return base.VisitProjection(projectionExpression);
+
+            this.BeginScalarPredicate();
+            base.GenerateExists(expression, negated);
+            this.EndScalarPredicate();
+        }
+
+        protected override void GenerateIn(InExpression expression, bool negated)
+        {
+            if (!this._insideCase || expression.Subquery == null)
+            {
+                base.GenerateIn(expression, negated);
+                return;
+            }
+
+            this.BeginScalarPredicate();
+            base.GenerateIn(expression, negated);
+            this.EndScalarPredicate();
+        }
+
+        private void BeginScalarPredicate()
+        {
+            // OpenEdge rejects EXISTS/IN subqueries directly inside CASE WHEN. Filtering
+            // its single-row catalog table yields exactly one or zero matching rows.
+            this._insideCase = false;
+            base.Sql.Append("(SELECT CAST(COUNT(*) AS INT)").Append(SINGLE_ROW_SOURCE).Append(" WHERE ");
+        }
+
+        private void EndScalarPredicate()
+        {
+            base.Sql.Append(") = 1");
+            this._insideCase = true;
         }
     }
 }

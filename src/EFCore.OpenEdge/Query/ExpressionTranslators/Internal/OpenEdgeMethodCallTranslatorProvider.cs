@@ -7,12 +7,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
     /// </summary>
     public class OpenEdgeMethodCallTranslatorProvider : RelationalMethodCallTranslatorProvider
     {
+        /// <inheritdoc />
         public OpenEdgeMethodCallTranslatorProvider(RelationalMethodCallTranslatorProviderDependencies dependencies)
             : base(dependencies)
         {
-            AddTranslators([
+            base.AddTranslators([
                 new OpenEdgeStringMethodCallTranslator(dependencies.SqlExpressionFactory),
-                new OpenEdgeDateOnlyMethodCallTranslator(dependencies.SqlExpressionFactory)
+                new OpenEdgeDateOnlyMethodCallTranslator(dependencies.SqlExpressionFactory),
+                new OpenEdgeMathMethodCallTranslator(dependencies.SqlExpressionFactory)
             ]);
         }
     }

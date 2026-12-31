@@ -1,168 +1,59 @@
-EF CORE QUERY PIPELINE FOR OPENEDGE
-========================================
+# Translating LINQ to OpenEdge SQL
 
-This document outlines the journey of a LINQ query from C# code to executable OpenEdge SQL within the Entity Framework Core provider.
+The provider uses EF Core 11’s relational query pipeline. EF constructs the SQL expression tree, expands parameters and applies null semantics. OpenEdge customizations then handle the SQL dialect and the ODBC driver’s binding and read conventions.
 
----
+## Member and method translation
 
-### **Phase 1: LINQ Expression Tree Creation**
-*   **Input:** C# LINQ query.
-*   **Output:** .NET Expression Tree.
-*   **Process:** The C# compiler converts LINQ query syntax into a standard `Expression` tree representation.
+`OpenEdgeMemberTranslatorProvider` and `OpenEdgeMethodCallTranslatorProvider` register the OpenEdge translators alongside EF’s standard relational translators.
 
-**Example:**
+- String operations include length, case conversion, trimming, replacement, searching and slicing. `LOCATE` and `SUBSTRING` use one-based positions. The translators adjust offsets for .NET’s zero-based indexes.
+- `Contains`, `StartsWith` and `EndsWith` treat literal wildcard characters as text. Use `EF.Functions.Like` when SQL pattern matching is intended.
+- Date and time components use functions such as `DAYOFMONTH` and `HOUR`. The ODBC driver returns several components as small integers, so the provider casts them to the expected CLR width. Sunday maps to zero for `DayOfWeek`.
+- Numeric methods include absolute value, sign, ceiling, floor, powers, square roots and trigonometry. Integer division casts OpenEdge’s decimal quotient back to the integer type. Integer remainder uses `MOD`.
+- Date arithmetic uses `TIMESTAMPADD`. Converting a `DateOnly` and `TimeOnly` into a timestamp uses the elapsed time since midnight.
+
+## Processing parameters and predicates
+
+`OpenEdgeParameterBasedSqlProcessor` runs after EF’s standard parameter processing. It traverses nested selects before their parent queries.
+
+OpenEdge requires literal integers for `OFFSET` and `FETCH`. The processor reads current values through `ParametersCacheDecorator.GetAndDisableCaching()` so later executions cannot reuse a command with a previous page’s values. Boolean parameters in comparisons use the same mechanism.
+
+OpenEdge also rejects positional placeholders in the `SELECT` list. The processor turns captured values used there into typed EF constants and disables command caching for that execution. EF’s type mappings quote and escape the literals. These values are visible in generated SQL and command logs. Parameters in ordinary filters remain bound.
+
+SQL distinguishes a BIT value from a predicate. The processor makes the distinction where the SQL context is known, including `WHERE`, `HAVING`, logical operands and searched `CASE` tests. Ordering by a BIT column leaves the column itself as the sort key.
+
+## Generating the command
+
+`OpenEdgeSqlGenerator` renders the processed tree. EF tracks distinct parameter names. `OpenEdgeSqlGenerationHelper` emits a positional `?` for the driver. Every occurrence needs a binding, even if two expressions refer to the same captured variable.
+
+For example, this query uses the same value in two comparisons.
+
 ```csharp
-var customers = context.Customers
-    .Where(c => c.Name.StartsWith("A"))
-    .OrderBy(c => c.Id)
+int threshold = 20;
+IQueryable<int> query = context.Customers
+    .Where(customer => customer.Age > threshold && customer.Id != threshold)
+    .OrderBy(customer => customer.Id)
     .Skip(5)
     .Take(10)
-    .ToList();
+    .Select(customer => customer.Id);
 ```
 
----
+The resulting SQL has two bound parameters, each with value 20.
 
-### **Phase 2: Query Translation (LINQ to Relational Representation)**
-This phase translates the generic LINQ expression tree into a relational-specific `SelectExpression` tree. It involves several components working in sequence.
-
-1.  **Query Preprocessing (`IQueryTranslationPreprocessor`)**
-    *   **Component:** EF Core's built-in preprocessor.
-    *   **Responsibility:** Normalizes the expression tree, resolves closures, and performs initial optimizations.
-
-2.  **Queryable Method Translation (`IQueryableMethodTranslatingExpressionVisitor`)**
-    *   **Component:** `OpenEdgeQueryableMethodTranslatingExpressionVisitor`.
-    *   **Responsibility:** Translates top-level LINQ methods like `Where`, `OrderBy`, `Select`, `Skip`, and `Take` into the corresponding parts of a `SelectExpression` (e.g., `Predicate`, `Orderings`, `Limit`, `Offset`).
-    *   **OpenEdge Customization:** Tracks ORDER BY context via the `IsTranslatingOrderBy` flag. This flag is crucial for coordinating with `SqlTranslatingExpressionVisitor` to prevent boolean transformations in ORDER BY clauses.
-
-3.  **Member and Method Call Translation (`IMemberTranslator` / `IMethodCallTranslator`)**
-    *   **Components:**
-        *   `OpenEdgeMemberTranslatorProvider` -> `OpenEdgeStringLengthTranslator`
-        *   `OpenEdgeMethodCallTranslatorProvider` -> `OpenEdgeStringMethodCallTranslator`
-    *   **Responsibility:** Translates specific .NET property accesses and method calls into their SQL equivalents.
-        *   `string.Length` is translated to the `LENGTH()` SQL function.
-        *   `string.StartsWith()`, `string.EndsWith()`, and `string.Contains()` are translated to SQL `LIKE` expressions.
-
-4.  **General Expression to SQL Translation (`RelationalSqlTranslatingExpressionVisitor`)**
-    *   **Component:** `OpenEdgeSqlTranslatingExpressionVisitor`.
-    *   **Responsibility:** Translates the remaining C# expressions inside the LINQ query (e.g., boolean logic, member access) into `SqlExpression` nodes.
-    *   **OpenEdge Customizations:**
-        *   **VisitMember:** Context-aware boolean handling based on SQL clause type:
-            *   In WHERE/HAVING/JOIN (predicates): Transforms `c.IsActive` → `c.IsActive = 1`
-            *   In ORDER BY: Leaves as `c.IsActive` (checks `IsTranslatingOrderBy` flag)
-            *   In SELECT: Leaves as `c.IsActive` (handled later by SqlGenerator)
-        *   **Context Tracking:** Maintains `_isInPredicateContext` and `_isInComparisonContext` flags to determine when boolean transformations are needed.
-
-5.  **Query Post-processing (`IQueryTranslationPostprocessor`)**
-    *   **Component:** `OpenEdgeQueryTranslationPostprocessor`.
-    *   **Responsibility:** Performs final optimizations on the generated `SelectExpression` tree. While the current implementation is minimal, this is the stage where a visitor like `OpenEdgeQueryExpressionVisitor` would be invoked to handle provider-specific tree manipulations, such as preventing parameterization for `Take()` and `Skip()`.
-
----
-
-### **Phase 3: Parameter-Based SQL Processing**
-*   **Input:** `SelectExpression` tree with parameter placeholders.
-*   **Output:** `SelectExpression` tree with literal values for `OFFSET`/`FETCH` and converted boolean parameters.
-*   **Component:** `OpenEdgeParameterBasedSqlProcessor`.
-
-After EF Core processes nullability, `ParameterInliningVisitor` replaces paging parameters with integer literals in each `SELECT`, including subqueries. It also translates boolean values in equality and inequality comparisons to `0` or `1`.
-
-The visitor reads runtime values through EF Core 11's `ParametersCacheDecorator.GetAndDisableCaching()`. This prevents EF from reusing a command containing values from a previous execution. Queries that use ordinary bound parameters remain eligible for caching.
-
----
-
-### **Phase 4: SQL Generation**
-*   **Input:** The final, provider-specific `SelectExpression` tree.
-*   **Output:** A SQL string and its associated database parameters.
-*   **Component:** `OpenEdgeSqlGenerator`.
-*   **Responsibility:** Traverses the `SelectExpression` tree and generates the final, executable OpenEdge SQL text.
-*   **OpenEdge Customizations:**
-    *   **Parameters** — `VisitSqlParameter` registers one binding per occurrence in SQL order. `OpenEdgeSqlGenerationHelper` preserves distinct parameter names for EF Core and emits a `?` placeholder for ODBC.
-    *   **Paging:** Generates the `OFFSET <literal> ROWS FETCH NEXT <literal> ROWS ONLY` clause. It intentionally skips the `TOP` clause to avoid conflicts (`GenerateLimitOffset`, `GenerateTop`).
-    *   **Boolean Projections:** Wraps boolean expressions in `SELECT` clauses with `CASE WHEN ... THEN 1 ELSE 0 END` (`VisitProjection`).
-    *   **Functions** — `VisitSqlFunction` casts `COUNT` to `INT` for LINQ `Count()` and preserves OpenEdge's 64-bit result for `LongCount()`.
-    *   **Literals:** Formats `DateTime` constants into the OpenEdge-specific `{ ts '...' }` syntax (`VisitConstant`).
-    *   **EXISTS:** Implements a workaround for `EXISTS` conditionals by selecting from the `pub."_File"` metaschema table (`VisitConditional`).
-
----
-
-### **Boolean Handling Flow**
-
-OpenEdge stores boolean values as integers (0/1) and has specific requirements for how they appear in different SQL contexts. Here's how boolean expressions are handled throughout the pipeline:
-
-#### **Context-Specific Boolean Transformations**
-
-| SQL Context | Input Expression | Transformation | Component | Result |
-|------------|------------------|----------------|-----------|---------|
-| WHERE/HAVING | `c.IsActive` | Add `= 1` comparison | `SqlTranslatingExpressionVisitor.VisitMember()` | `WHERE c.IsActive = 1` |
-| ORDER BY | `c.IsActive` | No transformation | `SqlTranslatingExpressionVisitor.VisitMember()` (checks `IsTranslatingOrderBy`) | `ORDER BY c.IsActive` |
-| SELECT | `c.IsActive` | Wrap in CASE WHEN | `SqlGenerator.VisitProjection()` | `SELECT CASE WHEN c.IsActive = 1 THEN 1 ELSE 0 END` |
-| JOIN ON | `a.IsActive` | Add `= 1` comparison | `SqlTranslatingExpressionVisitor.VisitMember()` | `ON a.IsActive = 1` |
-
-#### **The Coordination Mechanism**
-
-1. **QueryableMethodTranslatingExpressionVisitor** sets `IsTranslatingOrderBy = true` when processing ORDER BY
-2. **SqlTranslatingExpressionVisitor** receives a reference to the QueryableMethodTranslatingExpressionVisitor instance
-3. **VisitMember()** checks this flag before applying transformations
-4. **SqlGenerator** handles final formatting for SELECT projections
-
-This design ensures thread safety through instance-based state (not static) and proper SQL generation for OpenEdge's specific boolean requirements.
-
----
-
-### **Visualized Flow**
-
+```sql
+SELECT "c"."Id"
+FROM "PUB"."CUSTOMERS_TEST_PROVIDER" AS "c"
+WHERE "c"."Age" > ? AND "c"."Id" <> ?
+ORDER BY "c"."Id"
+OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY
 ```
-┌──────────────────┐
-│   1. LINQ Query  │ e.g., .Skip(5).Take(10)
-└─────────┬────────┘
-          │
-          ▼
-┌─────────────────────────────────┐
-│ 2. Query Translation Phase      │
-│   (LINQ → SelectExpression)     │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │ QueryableMethodTranslator   │ │ ← .Skip(5) -> Offset: 5
-│ │                             │ │   .Take(10) -> Limit: 10
-│ │                             │ │   .OrderBy() -> Sets IsTranslatingOrderBy
-│ └─────────────────────────────┘ │
-│ ┌─────────────────────────────┐ │
-│ │ MethodCallTranslator        │ │ ← .StartsWith("A") -> LIKE 'A%'
-│ └─────────────────────────────┘ │
-│ ┌─────────────────────────────┐ │
-│ │ SqlTranslatingVisitor       │ │ ← WHERE: c.IsActive -> c.IsActive = 1
-│ │                             │ │   ORDER BY: c.IsActive -> c.IsActive
-│ └─────────────────────────────┘ │
-└─────────┬───────────────────────┘
-          │
-          ▼
-┌─────────────────────────────────┐
-│ 3. Parameter-Based SQL Phase    │
-│   (Parameter Value Inlining)    │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │ OpenEdgeParameterBasedSql-  │ │ ← Has access to parameter values.
-│ │ Processor                   │ │ ← Finds OFFSET/FETCH parameters.
-│ │ └─ OffsetValueInlining-     │ │ ← Replaces parameter with literal.
-│ │    ExpressionVisitor        │ │ ← Offset: (param p0) -> Offset: (const 5)
-│ └─────────────────────────────┘ │
-└─────────┬───────────────────────┘
-          │
-          ▼
-┌─────────────────────────────────┐
-│ 4. SQL Generation Phase         │
-│   (SelectExpression → SQL Text) │
-│                                 │
-│ ┌─────────────────────────────┐ │
-│ │ OpenEdgeSqlGenerator        │ │  ← Main SQL generator
-│ │ └─ GenerateLimitOffset()   │ │  ← Generates "OFFSET 5 ROWS..."
-│ │ └─ VisitSqlParameter()     │ │  ← Generates "?" for other params
-│ │ └─ VisitProjection()       │ │  ← Generates "CASE WHEN..."
-│ └─────────────────────────────┘ │
-└─────────┬───────────────────────┘
-          │
-          ▼
-┌─────────────────────────────────┐
-│ 5. Final SQL String             │ ← SELECT ... FROM ... OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY
-│    Ready for OpenEdge ODBC      │
-└─────────────────────────────────┘
-```
+
+A limit without an offset uses `FETCH FIRST`. Boolean projections use an integer-valued `CASE` so the ODBC reader can consume them. A nullable BIT column preserves its null value. OpenEdge requires a source for scalar queries, so the generator uses the single row in `SYSPROGRESS.SYSCALCTABLE`. For a projected `EXISTS` or subquery-based `IN`, the generator puts the predicate in a `WHERE` clause and counts the matching row to avoid the database’s restrictions on subqueries in `CASE WHEN`.
+
+`Count()` casts OpenEdge’s 64-bit result to `INT` for EF’s 32-bit reader. `LongCount()` preserves the 64-bit result. Integral `Sum()` casts the database's decimal result to the integer width EF expects.
+
+`ExecuteUpdate()` and `ExecuteDelete()` use EF's relational command generation. OpenEdge forbids aliases on the table being modified, so the provider qualifies references to that table by name and keeps aliases on subqueries.
+
+## Tests
+
+The offline tests under `Unit/Query` check generated SQL and parameter order without opening a connection. The integration tests under `Query` execute expressions against OpenEdge and verify the values read through ODBC.
