@@ -36,32 +36,79 @@ optionsBuilder.UseOpenEdge(
 
 ### Reverse-engineer an existing database
 ```powershell
-Scaffold-DbContext "dsn=MyDb;password=mypassword" EntityFrameworkCore.OpenEdge -OutputDir Models
+Scaffold-DbContext "Name=ConnectionStrings:OpenEdgeConnection" EntityFrameworkCore.OpenEdge -OutputDir Models -NoOnConfiguring
 ```
 
 ---
 
-## Feature Matrix (EF Core 11)
+## Provider features
 
-| Area                     | Status | Notes                                                                    |
-|--------------------------|:------:|---------------------------------------------------------------------------|
-| Queries                  | ✅     | `SELECT`, `WHERE`, `ORDER BY`, `GROUP BY`, paging (`Skip`/`Take`), aggregates |
-| Joins / `Include`        | ✅     | `INNER JOIN`, `LEFT JOIN`, filtered `Include`s                            |
-| String operations        | ✅     | `Contains`, `StartsWith`, `EndsWith`, `Length`                           |
-| CRUD                     | ✅     | `INSERT`, `UPDATE`, `DELETE` – one command per operation (OpenEdge limitation) |
-| Scaffolding              | ✅     | `Scaffold-DbContext`                                                     |
-| Nested queries           | ✅     | `Skip`/`Take` inside sub-queries (new in 9.0.4)                           |
-| DateTime literal support | ✅     | `{ ts 'yyyy-MM-dd HH:mm:ss' }` formatting                                |
-| Date/Time operations     | ✅     | `DateOnly` properties (`Year`, `Month`, `Day`, `DayOfYear`, `DayOfWeek`); methods (`FromDateTime`, `AddDays`, `AddMonths`, `AddYears`) |
+| Area | OpenEdge support |
+|---|---|
+| Queries | Filtering, projections, ordering, grouping, aggregates, joins, includes, subqueries, `Any`, `All`, and paging |
+| Expressions | String matching and trimming, date and time components, date arithmetic, mathematical functions and boolean expressions |
+| Tracked writes | Synchronous and asynchronous inserts, updates and deletes, concurrency tokens and read-back of generated non-key columns |
+| Set-based writes | `ExecuteUpdate` and `ExecuteDelete` for translatable queries on a single target table |
+| Keys | Supplied keys, composite keys, and numeric values from OpenEdge sequences |
+| Model and schema | Default and explicit owners, table creation, indexes, constraints, migrations, history locking and seed data |
+| Scaffolding | Tables, views, columns, keys, ordered indexes, relationships and sequences from the SQL catalog |
+| Connections | Connection strings, caller-owned ODBC connections, timeouts and explicit transactions |
 
----
+### Configure a connection
 
-## OpenEdge Gotchas
+Use an ODBC driver that matches the application process architecture. Supply the connection string through application configuration. The default owner is `pub`. The same context type can use different owners.
 
-* **Primary keys** – OpenEdge doesn’t enforce uniqueness. Use `rowid` or define composite keys
-* **No batching / `RETURNING`** – each modification executes individually; concurrency detection is limited.
+```csharp
+optionsBuilder
+    .UseOpenEdge(connectionString, defaultSchema: "PUB")
+    .ConfigureOpenEdge(provider => provider
+        .CommandTimeout(30)
+        .MigrationsHistoryTable("__EFMigrationsHistory", "PUB"));
+```
 
-See the [OpenEdge SQL Reference](https://docs.progress.com/bundle/openedge-sql-reference/) for database specifics.
+An existing `OdbcConnection` can be passed to `UseOpenEdge(connection)`. The caller retains ownership unless `contextOwnsConnection: true` is specified. Check the active provider with `context.Database.IsOpenEdge()`.
+
+### Keys and concurrency
+
+Choose a stable key backed by a primary key or a unique index with non-null columns. For application-assigned numeric keys, configure `ValueGeneratedNever()`. To get the next value when adding an entity, configure a sequence in `OnModelCreating`.
+
+```csharp
+modelBuilder.HasSequence<int>("CustomerSequence", "PUB")
+    .StartsAt(1)
+    .IncrementsBy(1);
+
+modelBuilder.Entity<Customer>(entity =>
+{
+    entity.Property(customer => customer.Id)
+        .UseOpenEdgeSequence("CustomerSequence", "PUB");
+    entity.Property(customer => customer.Version).IsConcurrencyToken();
+});
+```
+
+Omit `HasSequence` when the sequence is managed outside migrations. `Add` and `AddAsync` fetch keys before insertion and preserve explicitly supplied non-default values. OpenEdge increments before returning the first value, so the sequence range must include the initial value minus the increment.
+
+Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated non-key values are read back in the same transaction using the complete key. A server-generated key that is unknown at insert time cannot be used for that lookup.
+
+### Creating and evolving a schema
+
+Start the physical database and its SQL broker with the OpenEdge administration tools. Grant the application access to the appropriate owner and catalog objects. Use one of the following approaches.
+
+* For an empty schema without migrations, call `await context.Database.EnsureCreatedAsync()`. This creates tables only when the mapped owners have no user tables.
+* For a versioned schema, add EF migrations and call `await context.Database.MigrateAsync()` or use `dotnet ef database update`. The provider manages the history table and locks it during migrations.
+* For a reviewed deployment, generate a script between specific migration versions. Run the script with autocommit disabled in a client that supports `COMMIT`. Conditional DDL scripts (`--idempotent`) are unsupported.
+
+Migrations can create and drop tables, indexes and sequences, rename tables and columns, change nullability and defaults, widen character and binary columns, adjust sequences, and apply seed data. Renaming an index recreates it from the target model. Review changes to a table's first index, which OpenEdge protects against removal. Type conversions, narrower columns and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
+
+### OpenEdge considerations
+
+* OpenEdge schemas are owners. `EnsureSchema` does not provision a database user. Creating and deleting physical databases is outside the provider.
+* Required relationships default to client-side cascade delete. Load the affected dependents or delete them explicitly. Database cascades, filtered indexes and savepoints are unsupported. Roll back the transaction after a failed save.
+* The default `decimal` mapping uses precision 18 and scale 2. Specify `HasPrecision` for other values. OpenEdge `tinyint` is signed, so it maps to `sbyte`. The default store type for `byte` is `smallint`. Review existing `tinyint` properties when upgrading.
+* `Guid` uses `varchar(36)`. `DateOnly`, `TimeOnly` and `DateTime` use `date`, `time` and `timestamp`. `DateTimeOffset` uses `timestamp with time zone`. Time of day has whole-second precision and timestamps have millisecond precision.
+* The driver requires literals for paging and captured values in the select list. These values can appear in SQL logs. Avoid projecting sensitive constants.
+* Review scaffolded keys and relationships before enabling writes. ABL extent columns are exposed as strings. Views and tables without a usable key can be queried as keyless entities.
+
+See the [OpenEdge SQL Reference](https://docs.progress.com/bundle/openedge-sql-reference-128/) for database syntax and restrictions.
 
 ## Legacy 1.x Line (netstandard2.0 / EF Core 2.1)
 
@@ -92,7 +139,7 @@ With the .NET 11 SDK, run the type mapping and SQL translation tests without a d
 dotnet test EFCore.OpenEdge.sln -c Release --filter "FullyQualifiedName~.Unit."
 ```
 
-For the full suite, use a **disposable OpenEdge database**. Before each integration test, the suite creates any missing `PUB.*_TEST_PROVIDER` tables, clears them and reloads the sample data. Copy `test/EFCore.OpenEdge.FunctionalTests/appsettings.example.json` to `appsettings.json` in the same directory and set `ConnectionStrings:OpenEdgeConnection` to the test database's ODBC connection string.
+For the full suite, use a **disposable OpenEdge database**. The suite clears and reseeds `PUB.*_TEST_PROVIDER` tables. It also creates and drops tables, indexes and sequences. Use a database account with DDL permissions and access to the SQL catalog. Copy `test/EFCore.OpenEdge.FunctionalTests/appsettings.example.json` to `appsettings.json` in the same directory and set `ConnectionStrings:OpenEdgeConnection` to the test database's ODBC connection string.
 
 ```bash
 dotnet test EFCore.OpenEdge.sln -c Release

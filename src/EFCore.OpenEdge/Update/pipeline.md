@@ -21,4 +21,4 @@ OpenEdge reports the affected row count through the ODBC reader. Each tracked wr
 
 OpenEdge SQL has no `RETURNING` clause. When a non-key column is store-generated, the batch requests a transaction and reads the generated columns by key after the write. EF Core then propagates those values to the tracked entity. This works for `ROWID` mapped as a generated, non-key column.
 
-Supply the full primary key before inserting. A generated key cannot safely identify the new row for a second query, so the provider rejects that configuration before the write. Applications can obtain a key from an OpenEdge sequence using `SELECT "PUB"."CustomerSequence".NEXTVAL FROM SYSPROGRESS.SYSCALCTABLE`.
+Supply the full primary key before inserting. A generated key cannot safely identify the new row for a second query, so the provider rejects that configuration before the write. For a sequence-backed numeric key, configure `Property(customer => customer.Id).UseOpenEdgeSequence("CustomerSequence", "PUB")`. The provider requests the next value on `Add` or `AddAsync` using `SELECT "PUB"."CustomerSequence".NEXTVAL FROM SYSPROGRESS.SYSCALCTABLE`.

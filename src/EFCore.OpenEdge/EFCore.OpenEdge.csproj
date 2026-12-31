@@ -21,6 +21,8 @@
     <PackageReleaseNotes>
       - Version 11.0.0
         - Updated to EF Core 11.0.1 and .NET 11
+        - Added OpenEdge migrations, sequence key generation and catalog scaffolding
+        - Expanded query translation, set-based writes, concurrency checks and ODBC type mappings
 
       - Version 9.0.7
         - Extended support for datetimezone type
