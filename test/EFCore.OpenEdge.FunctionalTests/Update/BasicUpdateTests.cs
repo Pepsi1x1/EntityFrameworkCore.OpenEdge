@@ -508,39 +508,17 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
             }
         }
 
+        /// <summary>A missing key must leave the failed entity available for conflict resolution.</summary>
         [Fact]
         public void Should_Fail_Update_NonExistent_Entity()
         {
-            using var context = CreateContext();
-            using var transaction = context.Database.BeginTransaction(System.Data.IsolationLevel.ReadCommitted);
+            using ECommerceTestContext context = base.CreateContext();
+            Customer customer = new Customer { Id = 999, Name = "Missing customer", Age = 30 };
+            context.Customers.Update(customer);
 
-            try
-            {
-                // Try to update a customer that doesn't exist
-                var customer = new Customer
-                {
-                    Id = 999, // Non-existent ID
-                    Name = "Non-existent Customer",
-                    Email = "nonexistent@example.com",
-                    Age = 30,
-                    City = "Test City",
-                    IsActive = true
-                };
-
-                context.Customers.Update(customer);
-
-                // This should result in 0 changes
-                var result = context.SaveChanges();
-                result.Should().Be(1); // EF Core will insert if it doesn't exist when using Update
-                Console.WriteLine($"Update resulted in {result} changes");
-
-                transaction.Commit();
-            }
-            catch
-            {
-                transaction.Rollback();
-                throw;
-            }
+            DbUpdateConcurrencyException error = Assert.Throws<DbUpdateConcurrencyException>(() => context.SaveChanges());
+            Microsoft.EntityFrameworkCore.ChangeTracking.EntityEntry entry = Assert.Single(error.Entries);
+            Assert.Same(customer, entry.Entity);
         }
 
         #endregion

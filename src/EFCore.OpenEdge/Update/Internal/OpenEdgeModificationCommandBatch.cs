@@ -1,45 +1,156 @@
+#nullable enable
+
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
-using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EntityFrameworkCore.OpenEdge.Update.Internal
 {
     /// <summary>
-    /// OpenEdge-specific modification command batch that ensures parameters are ordered correctly
-    /// to match the SQL generation order (write operations first, then condition operations).
+    /// Executes a single tracked write with positional ODBC parameters and checks the affected row count.
     /// </summary>
     public class OpenEdgeModificationCommandBatch : SingularModificationCommandBatch
     {
-        public OpenEdgeModificationCommandBatch(ModificationCommandBatchFactoryDependencies dependencies) 
+        private IRelationalCommand? _readback;
+
+        /// <inheritdoc />
+        public OpenEdgeModificationCommandBatch(ModificationCommandBatchFactoryDependencies dependencies)
             : base(dependencies)
         {
         }
 
-        /// <summary>
-        /// Adds parameters for all column modifications in the given modification command to the relational command
-        /// being built for this batch. Parameters are ordered to match OpenEdge SQL generation order:
-        /// 1. Write operations (SET clause parameters)
-        /// 2. Condition operations (WHERE clause parameters)
-        /// </summary>
-        /// <param name="modificationCommand">The modification command for which to add parameters.</param>
+        /// <inheritdoc />
         protected override void AddParameters(IReadOnlyModificationCommand modificationCommand)
         {
-            var modifications = modificationCommand.StoreStoredProcedure is null
-                ? modificationCommand.ColumnModifications
-                : modificationCommand.ColumnModifications.Where(
-                    c => c.Column is IStoreStoredProcedureParameter or IStoreStoredProcedureReturnValue);
-
-            // Order parameters to match OpenEdge SQL generation:
-            // 1. Write operations first (IsCondition = false), these go in SET clause
-            // 2. Condition operations second (IsCondition = true), these go in WHERE clause
-            var orderedModifications = modifications
-                .OrderBy(cm => cm.IsCondition) // false (write operations) come before true (condition operations)
-                .ToList();
-
-            foreach (var columnModification in orderedModifications)
+            if (modificationCommand.StoreStoredProcedure != null)
             {
-                AddParameter(columnModification);
+                base.AddParameters(modificationCommand);
+                return;
+            }
+
+            // A concurrency token can occur in both SET and WHERE. Its two values need separate
+            // positions, and IS NULL predicates have no corresponding parameter.
+            foreach (IColumnModification column in modificationCommand.ColumnModifications)
+            {
+                if (column.IsWrite && column.UseCurrentValueParameter)
+                {
+                    this.BindValue(column, column.ParameterName!, column.Value);
+                }
+            }
+
+            foreach (IColumnModification column in modificationCommand.ColumnModifications)
+            {
+                if (!column.IsCondition || !column.UseParameter)
+                {
+                    continue;
+                }
+
+                bool original = column.UseOriginalValueParameter;
+                object? value = original ? column.OriginalValue : column.Value;
+                if (value != null)
+                {
+                    string name = original ? column.OriginalParameterName! : column.ParameterName!;
+                    this.BindValue(column, name, value);
+                }
+            }
+
+            if (base.ResultSetMappings[0] == ResultSetMapping.LastInResultSet)
+            {
+                this._readback = this.CreateReadback(modificationCommand);
             }
         }
+
+        /// <inheritdoc />
+        protected override void Consume(RelationalDataReader reader)
+        {
+            if (base.ModificationCommands[0].StoreStoredProcedure != null)
+            {
+                base.Consume(reader);
+                return;
+            }
+
+            int affected = reader.DbDataReader.RecordsAffected;
+            if (affected != 1)
+            {
+                base.ThrowAggregateUpdateConcurrencyException(reader, 1, 1, affected);
+                return;
+            }
+
+            if (this._readback != null)
+            {
+                reader.Close();
+                RelationalCommandParameterObject parameters = this.GetReadbackParameters(reader.RelationalConnection);
+                using RelationalDataReader values = this._readback.ExecuteReader(parameters);
+                base.ConsumeResultSet(0, values);
+            }
+        }
+
+        /// <inheritdoc />
+        protected override async Task ConsumeAsync(RelationalDataReader reader, CancellationToken cancellationToken = default)
+        {
+            if (base.ModificationCommands[0].StoreStoredProcedure != null)
+            {
+                await base.ConsumeAsync(reader, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            int affected = reader.DbDataReader.RecordsAffected;
+            if (affected != 1)
+            {
+                await base.ThrowAggregateUpdateConcurrencyExceptionAsync(reader, 1, 1, affected, cancellationToken)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (this._readback != null)
+            {
+                await reader.CloseAsync().ConfigureAwait(false);
+                RelationalCommandParameterObject parameters = this.GetReadbackParameters(reader.RelationalConnection);
+                await using RelationalDataReader values = await this._readback.ExecuteReaderAsync(parameters, cancellationToken)
+                    .ConfigureAwait(false);
+                await base.ConsumeResultSetAsync(0, values, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private void BindValue(IColumnModification column, string name, object? value)
+        {
+            string parameterName = base.Dependencies.SqlGenerationHelper.GenerateParameterName(name);
+            base.RelationalCommandBuilder.AddParameter(name, parameterName, column.TypeMapping!, column.IsNullable);
+            base.ParameterValues[name] = value;
+        }
+
+        private IRelationalCommand CreateReadback(IReadOnlyModificationCommand command)
+        {
+            ISqlGenerationHelper helper = base.Dependencies.SqlGenerationHelper;
+            IRelationalCommandBuilder builder = base.Dependencies.CommandBuilderFactory.Create();
+            string[] columns = command.ColumnModifications
+                .Where(column => column.IsRead)
+                .Select(column => helper.DelimitIdentifier(column.ColumnName))
+                .ToArray();
+            string table = helper.DelimitIdentifier(command.TableName, command.Schema);
+            string projection = string.Join(", ", columns);
+            builder.Append($"SELECT {projection} FROM {table} WHERE ");
+
+            string separator = string.Empty;
+            foreach (IColumnModification key in command.ColumnModifications.Where(column => column.IsKey))
+            {
+                string name = key.UseOriginalValueParameter ? key.OriginalParameterName! : key.ParameterName!;
+                string parameterName = helper.GenerateParameterName(name);
+                string column = helper.DelimitIdentifier(key.ColumnName);
+                builder.Append($"{separator}{column} = ?");
+                builder.AddParameter(name, parameterName, key.TypeMapping!, key.IsNullable);
+                separator = " AND ";
+            }
+
+            return builder.Build();
+        }
+
+        private RelationalCommandParameterObject GetReadbackParameters(IRelationalConnection connection)
+            => new RelationalCommandParameterObject(
+                connection, base.ParameterValues, null, base.Dependencies.CurrentContext.Context,
+                base.Dependencies.Logger, CommandSource.SaveChanges);
     }
 }

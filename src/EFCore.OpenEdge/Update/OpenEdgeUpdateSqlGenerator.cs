@@ -1,212 +1,115 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
-using EntityFrameworkCore.OpenEdge.Extensions;
-using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
 namespace EntityFrameworkCore.OpenEdge.Update
 {
+    /// <summary>
+    /// Generates single OpenEdge statements. The batch checks the ODBC row count and reads
+    /// generated columns in a separate query because OpenEdge has no RETURNING clause.
+    /// </summary>
     public class OpenEdgeUpdateSqlGenerator : UpdateSqlGenerator
     {
+        /// <inheritdoc />
         public OpenEdgeUpdateSqlGenerator(UpdateSqlGeneratorDependencies dependencies) : base(dependencies)
         {
         }
 
-        private bool ShouldSkipConcurrencyCheck(IColumnModification columnModification)
-        {
-            // Add logic here to determine when to skip concurrency checks
-            // This might depend on column type, table configuration, etc.
-            // For now returning this placeholder value
-            return false; 
-        }
-
-
-        // VALUES Clause Generation
-        protected override void AppendValues(StringBuilder commandStringBuilder, string name, string schema, IReadOnlyList<IColumnModification> operations)
-        {
-            // OpenEdge preference for literals over parameters
-            bool useLiterals = true;
-
-            if (operations.Count > 0)
-            {
-                commandStringBuilder
-                    .Append("(")
-                    .AppendJoin(
-                        operations,
-                        SqlGenerationHelper,
-                     
-                        (sb, o, helper) =>
-                        {
-                            if (useLiterals)
-                            {
-                                // Direct value embedding
-                                AppendSqlLiteral(sb, o.Value, o.Property);
-                            }
-                            else
-                            {
-                                // Use '?' rather than named parameters
-                                AppendParameter(sb, o);
-                            }
-                        })
-                    .Append(")");
-            }
-        }
-
-        private void AppendParameter(StringBuilder commandStringBuilder, IColumnModification modification)
-        {
-            commandStringBuilder.Append(modification.IsWrite ? "?" : "DEFAULT");
-        }
-
-        private void AppendSqlLiteral(StringBuilder commandStringBuilder, object value, IProperty property)
-        {
-            // Handle DateTime values with OpenEdge-specific format
-            if (value is DateTime dateTime)
-            {
-                commandStringBuilder.Append($"{{ ts '{dateTime:yyyy-MM-dd HH:mm:ss}' }}");
-                return;
-            }
-            
-            var mapping = property != null
-                ? Dependencies.TypeMappingSource.FindMapping(property)
-                : null;
-                
-            mapping ??= Dependencies.TypeMappingSource.GetMappingForValue(value);
-            commandStringBuilder.Append(mapping.GenerateProviderValueSqlLiteral(value));
-        }
-
-
-        protected override void AppendUpdateCommandHeader(StringBuilder commandStringBuilder, string name, string schema,
-            IReadOnlyList<IColumnModification> operations)
-        {
-            commandStringBuilder.Append("UPDATE ");
-            SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, name, schema);
-            commandStringBuilder.Append(" SET ")
-                .AppendJoin(
-                    operations,
-                    SqlGenerationHelper,
-                    (sb, o, helper) =>
-                    {
-                        helper.DelimitIdentifier(sb, o.ColumnName);
-                        sb.Append(" = ");
-                        if (!o.UseCurrentValueParameter)
-                        {
-                            AppendSqlLiteral(sb, o.Value, o.Property);
-                        }
-                        else
-                        {
-                            sb.Append("?");
-                        }
-                    });
-        }
-
-        // WHERE Clause Generation
-        protected override void AppendWhereCondition(StringBuilder commandStringBuilder, IColumnModification columnModification,
-            bool useOriginalValue)
-        {
-            // OpenEdge workaround for limited concurrency support
-            // TODO: Check if this condition should be disabled (replaces the old AppendRowsAffectedWhereCondition and AppendIdentityWhereCondition logic)
-            if (ShouldSkipConcurrencyCheck(columnModification))
-            {
-                commandStringBuilder.Append("1 = 1");
-                return;
-            }
-            
-            SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, columnModification.ColumnName);
-
-            var parameterValue = useOriginalValue
-                ? columnModification.OriginalValue
-                : columnModification.Value;
-
-            if (parameterValue == null)
-            {
-                base.AppendWhereCondition(commandStringBuilder, columnModification, useOriginalValue);
-            }
-            else
-            {
-                commandStringBuilder.Append(" = ");
-                if (!columnModification.UseCurrentValueParameter
-                    && !columnModification.UseOriginalValueParameter)
-                {
-                    base.AppendWhereCondition(commandStringBuilder, columnModification, useOriginalValue);
-                }
-                else
-                {
-                    commandStringBuilder.Append("?");
-                }
-            }
-        }
-
-        // Insert SQL Generation
+        /// <inheritdoc />
         public override ResultSetMapping AppendInsertOperation(
-            StringBuilder commandStringBuilder, 
+            StringBuilder commandStringBuilder,
             IReadOnlyModificationCommand command,
             int commandPosition,
             out bool requiresTransaction)
         {
-            // TODO: Double check this?!
-            requiresTransaction = false;
-
-            var name = command.TableName;
-            var schema = command.Schema;
-            var operations = command.ColumnModifications;
-
-            var writeOperations = operations.Where(o => o.IsWrite)
-                .Where(o => o.ColumnName != "rowid")
-                .ToList();
-                     
-            AppendInsertCommand(commandStringBuilder, name, schema, writeOperations, new List<IColumnModification>());
-            return ResultSetMapping.NoResults;
+            IReadOnlyList<IColumnModification> writes = GetWrites(command);
+            base.AppendInsertCommand(commandStringBuilder, command.TableName, command.Schema, writes, []);
+            return GetReadbackMapping(command, out requiresTransaction);
         }
 
-        // Update SQL Generation
+        /// <inheritdoc />
         public override ResultSetMapping AppendUpdateOperation(
-            StringBuilder commandStringBuilder, 
+            StringBuilder commandStringBuilder,
             IReadOnlyModificationCommand command,
             int commandPosition,
             out bool requiresTransaction)
         {
-            // TODO: Double check this?!
+            IReadOnlyList<IColumnModification> writes = GetWrites(command);
+            IReadOnlyList<IColumnModification> conditions = GetConditions(command);
+            base.AppendUpdateCommand(commandStringBuilder, command.TableName, command.Schema, writes, [], conditions);
+            return GetReadbackMapping(command, out requiresTransaction);
+        }
+
+        /// <inheritdoc />
+        public override ResultSetMapping AppendDeleteOperation(
+            StringBuilder commandStringBuilder,
+            IReadOnlyModificationCommand command,
+            int commandPosition,
+            out bool requiresTransaction)
+        {
+            IReadOnlyList<IColumnModification> conditions = GetConditions(command);
+            base.AppendDeleteCommand(commandStringBuilder, command.TableName, command.Schema, [], conditions);
             requiresTransaction = false;
-            
-            var name = command.TableName;
-            var schema = command.Schema;
-            var operations = command.ColumnModifications;
-
-            var writeOperations = operations.Where(o => o.IsWrite).ToList();
-            var conditionOperations = operations.Where(o => o.IsCondition).ToList();
-
-            // Generate UPDATE command without RETURNING clause. EF Core internally uses sql statement like 'RETURNING 1' to verify that such operation succeeds, for example,
-            // a query would look like: 'UPDATE products SET name = 'New Name' WHERE id = 123 RETURNING 1', however, OpenEdge does not support RETURNING clause, so we need to use a workaround to omit it
-            AppendUpdateCommandHeader(commandStringBuilder, name, schema, writeOperations); // "UPDATE table SET column = ?"
-            AppendWhereClause(commandStringBuilder, conditionOperations); // "WHERE condition"
-
             return ResultSetMapping.NoResults;
         }
 
-        // Delete SQL Generation
-        public override ResultSetMapping AppendDeleteOperation(
-            StringBuilder commandStringBuilder, 
-            IReadOnlyModificationCommand command,
-            int commandPosition,
-            out bool requiresTransaction)
+        /// <inheritdoc />
+        public override void AppendObtainNextSequenceValueOperation(StringBuilder commandStringBuilder, string name, string? schema)
         {
-            // TODO: Double check this?!
-            requiresTransaction = false;
-            
-            var name = command.TableName;
-            var schema = command.Schema;
-            var conditionOperations = command.ColumnModifications.Where(o => o.IsCondition).ToList();
+            base.SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, name, schema);
+            commandStringBuilder.Append(".NEXTVAL");
+        }
 
-            // Generate DELETE command without RETURNING clause. EF Core internally uses sql statement like 'RETURNING 1' to verify that such operation succeeds, for example,
-            // a query would look like: 'UPDATE products SET name = 'New Name' WHERE id = 123 RETURNING 1', however, OpenEdge does not support RETURNING clause, so we need to use a workaround to omit it
-            commandStringBuilder.Append("DELETE FROM ");
-            SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, name, schema);
-            AppendWhereClause(commandStringBuilder, conditionOperations);
+        /// <inheritdoc />
+        public override void AppendNextSequenceValueOperation(StringBuilder commandStringBuilder, string name, string? schema)
+        {
+            base.AppendNextSequenceValueOperation(commandStringBuilder, name, schema);
+            commandStringBuilder.Append(" FROM SYSPROGRESS.SYSCALCTABLE");
+        }
 
-            return ResultSetMapping.NoResults;
+        private static IReadOnlyList<IColumnModification> GetWrites(IReadOnlyModificationCommand command)
+        {
+            IColumnModification[] writes = command.ColumnModifications.Where(column => column.IsWrite).ToArray();
+            if (writes.Any(column => column.ColumnName.Equals("rowid", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException("OpenEdge ROWID is read-only. Configure the property as store-generated.");
+            }
+
+            return writes;
+        }
+
+        private static IReadOnlyList<IColumnModification> GetConditions(IReadOnlyModificationCommand command)
+        {
+            IColumnModification[] conditions = command.ColumnModifications.Where(column => column.IsCondition).ToArray();
+            if (conditions.Length == 0)
+            {
+                throw new InvalidOperationException("A tracked OpenEdge update or delete requires a row identifier.");
+            }
+
+            return conditions;
+        }
+
+        private static ResultSetMapping GetReadbackMapping(IReadOnlyModificationCommand command, out bool requiresTransaction)
+        {
+            requiresTransaction = command.ColumnModifications.Any(column => column.IsRead);
+            if (!requiresTransaction)
+            {
+                return ResultSetMapping.NoResults;
+            }
+
+            // A separate SELECT can only identify the inserted row by a key known before the write.
+            if (!command.ColumnModifications.Any(column => column.IsKey)
+                || command.ColumnModifications.Any(column => column.IsKey && column.IsRead))
+            {
+                throw new NotSupportedException(
+                    $"OpenEdge cannot retrieve a generated key for '{command.TableName}'. Supply the key before saving.");
+            }
+
+            return ResultSetMapping.LastInResultSet;
         }
     }
 }
