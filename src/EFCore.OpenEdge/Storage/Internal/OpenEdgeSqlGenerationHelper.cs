@@ -13,6 +13,27 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
 
         public override string StatementTerminator { get; } = "";
 
+        // The driver accepts one statement without a terminator. Exported scripts need separators.
+        public override string BatchTerminator => ";";
+
+        /// <inheritdoc />
+        public override string StartTransactionStatement => "-- OpenEdge starts transactions implicitly. Disable autocommit in the SQL client.";
+
+        /// <inheritdoc />
+        public override string CommitTransactionStatement => "COMMIT";
+
+        /// <inheritdoc />
+        public override string GenerateCreateSavepointStatement(string name) => throw SavepointError();
+
+        /// <inheritdoc />
+        public override string GenerateRollbackToSavepointStatement(string name) => throw SavepointError();
+
+        /// <inheritdoc />
+        public override string GenerateReleaseSavepointStatement(string name) => throw SavepointError();
+
+        private static System.NotSupportedException SavepointError()
+            => new System.NotSupportedException("OpenEdge ODBC transactions do not support savepoints.");
+
         // EF needs distinct parameter names even though ODBC binds by position.
         /// <inheritdoc />
         public override string GenerateParameterNamePlaceholder(string name) => "?";
@@ -24,7 +45,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
         public override void DelimitIdentifier(StringBuilder builder, string identifier)
         {
             // Row ID cannot be delimited in OpenEdge
-            if (identifier == "rowid")
+            if (string.Equals(identifier, "rowid", System.StringComparison.OrdinalIgnoreCase))
             {
                 base.EscapeIdentifier(builder, identifier);
                 return;
@@ -37,7 +58,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
         public override string DelimitIdentifier(string identifier)
         {
             // Row ID cannot be delimited in OpenEdge
-            if (identifier == "rowid")
+            if (string.Equals(identifier, "rowid", System.StringComparison.OrdinalIgnoreCase))
             {
                 return base.EscapeIdentifier(identifier);
             }

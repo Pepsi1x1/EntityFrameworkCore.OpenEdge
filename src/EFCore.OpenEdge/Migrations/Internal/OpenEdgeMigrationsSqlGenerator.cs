@@ -1,0 +1,333 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Update;
+
+namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
+{
+    /// <summary>Generates individual OpenEdge DDL and seed commands for the ODBC driver.</summary>
+    public sealed class OpenEdgeMigrationsSqlGenerator(MigrationsSqlGeneratorDependencies dependencies)
+        : MigrationsSqlGenerator(dependencies)
+    {
+        private ISqlGenerationHelper Sql => base.Dependencies.SqlGenerationHelper;
+
+        protected override void Generate(EnsureSchemaOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            // OpenEdge schemas identify owners. DDL permissions are checked on the actual object.
+        }
+
+        protected override void Generate(DropSchemaOperation operation, IModel model, MigrationCommandListBuilder builder)
+            => throw new NotSupportedException("Manage OpenEdge schema owners with the database administration tools.");
+
+        protected override void Generate(CreateIndexOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            if (!string.IsNullOrWhiteSpace(operation.Filter))
+            {
+                throw new NotSupportedException("OpenEdge cannot create a filtered index.");
+            }
+
+            base.Generate(operation, model, builder, terminate);
+        }
+
+        protected override void Generate(RenameIndexOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(operation.Table);
+            ITable table = model?.GetRelationalModel().FindTable(operation.Table, operation.Schema);
+            ITableIndex index = table?.Indexes.SingleOrDefault(candidate => candidate.Name == operation.NewName)
+                ?? throw new NotSupportedException("Renaming an OpenEdge index needs its new definition in the target model. Use DropIndex and CreateIndex for a manually defined index.");
+            DropIndexOperation drop = new DropIndexOperation
+            {
+                Table = operation.Table,
+                Schema = operation.Schema,
+                Name = operation.Name
+            };
+            CreateIndexOperation create = CreateIndexOperation.CreateFrom(index);
+            this.Generate(drop, model, builder);
+            this.Generate(create, model, builder);
+        }
+
+        protected override void Generate(DropIndexOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(operation.Table);
+            string index = this.Sql.DelimitIdentifier(operation.Name);
+            string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
+            builder.Append($"DROP INDEX {index} ON {table}");
+            if (terminate)
+            {
+                base.EndStatement(builder);
+            }
+        }
+
+        protected override void Generate(RenameTableOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            if (string.IsNullOrWhiteSpace(operation.NewName)
+                || (operation.NewSchema != null && !string.Equals(operation.Schema, operation.NewSchema, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new NotSupportedException("OpenEdge cannot change a table owner with RENAME TO.");
+            }
+
+            string table = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            string name = this.Sql.DelimitIdentifier(operation.NewName);
+            builder.Append($"ALTER TABLE {table} RENAME TO {name}");
+            base.EndStatement(builder);
+        }
+
+        protected override void Generate(RenameColumnOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
+            string column = this.Sql.DelimitIdentifier(operation.Name);
+            string name = this.Sql.DelimitIdentifier(operation.NewName);
+            builder.Append($"ALTER TABLE {table} RENAME COLUMN {column} TO {name}");
+            base.EndStatement(builder);
+        }
+
+        protected override void Generate(AlterColumnOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            ColumnOperation previous = operation.OldColumn;
+            string currentType = operation.ColumnType ?? base.GetColumnType(operation.Schema, operation.Table, operation.Name, operation, model);
+            string oldType = previous.ColumnType ?? base.GetColumnType(operation.Schema, operation.Table, operation.Name, previous, null);
+            string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
+            string column = this.Sql.DelimitIdentifier(operation.Name);
+            string prefix = $"ALTER TABLE {table} ALTER COLUMN {column}";
+            if (operation.ComputedColumnSql != previous.ComputedColumnSql || operation.Collation != previous.Collation)
+            {
+                throw new NotSupportedException("Changing an OpenEdge computed column or collation requires an explicit data migration.");
+            }
+
+            if (!string.Equals(currentType, oldType, StringComparison.OrdinalIgnoreCase))
+            {
+                RelationalTypeMapping oldMapping = base.Dependencies.TypeMappingSource.FindMapping(oldType);
+                RelationalTypeMapping newMapping = base.Dependencies.TypeMappingSource.FindMapping(currentType);
+                string type = newMapping?.StoreTypeNameBase.ToUpperInvariant();
+                if (type is not ("VARCHAR" or "CHAR" or "VARBINARY" or "BINARY")
+                    || !string.Equals(oldMapping?.StoreTypeNameBase, type, StringComparison.OrdinalIgnoreCase)
+                    || oldMapping.Size is not int oldSize || newMapping.Size is not int size || size < oldSize)
+                {
+                    throw new NotSupportedException("Only widening a character or binary column is supported. Convert data explicitly before changing a type or reducing its width.");
+                }
+
+                string width = size.ToString(CultureInfo.InvariantCulture);
+                builder.Append(prefix).Append(" SET PRO_SQL_WIDTH ").Append(width);
+                base.EndStatement(builder);
+            }
+
+            if (operation.IsNullable != previous.IsNullable)
+            {
+                builder.Append(prefix).Append(operation.IsNullable ? " SET NULL" : " SET NOT NULL");
+                base.EndStatement(builder);
+            }
+
+            if (operation.DefaultValueSql != previous.DefaultValueSql || !Equals(operation.DefaultValue, previous.DefaultValue))
+            {
+                builder.Append(prefix);
+                if (operation.DefaultValueSql == null && operation.DefaultValue == null)
+                {
+                    builder.Append(" DROP DEFAULT");
+                }
+                else
+                {
+                    builder.Append(" SET");
+                    this.DefaultValue(operation.DefaultValue, operation.DefaultValueSql, currentType, builder);
+                }
+
+                base.EndStatement(builder);
+            }
+        }
+
+        protected override void DefaultValue(object defaultValue, string defaultValueSql, string columnType, MigrationCommandListBuilder builder)
+        {
+            // ODBC date escapes work in DML, but OpenEdge requires quoted constants in column defaults.
+            string literal = defaultValueSql ?? defaultValue switch
+            {
+                DateOnly date => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                DateTime stamp => stamp.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture),
+                TimeOnly time => time.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+                _ => null
+            };
+            if (literal == null)
+            {
+                base.DefaultValue(defaultValue, null, columnType, builder);
+                return;
+            }
+
+            builder.Append(" DEFAULT ");
+            if (defaultValueSql != null)
+            {
+                builder.Append(defaultValueSql);
+            }
+            else
+            {
+                builder.Append("'").Append(literal).Append("'");
+            }
+        }
+
+        protected override void ForeignKeyConstraint(AddForeignKeyOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            if (operation.OnDelete is not (ReferentialAction.NoAction or ReferentialAction.Restrict)
+                || operation.OnUpdate is not (ReferentialAction.NoAction or ReferentialAction.Restrict))
+            {
+                throw new NotSupportedException("OpenEdge foreign keys cannot cascade in the database. Configure ClientCascade or NoAction.");
+            }
+
+            string principal = this.Sql.DelimitIdentifier(operation.PrincipalTable, operation.PrincipalSchema);
+            if (operation.Name != null)
+            {
+                string constraint = this.Sql.DelimitIdentifier(operation.Name);
+                builder.Append("CONSTRAINT ").Append(constraint).Append(" ");
+            }
+
+            string columns = base.ColumnList(operation.Columns);
+            builder.Append($"FOREIGN KEY ({columns}) REFERENCES {principal}");
+            if (operation.PrincipalColumns is { Length: > 0 })
+            {
+                string keys = base.ColumnList(operation.PrincipalColumns);
+                builder.Append($" ({keys})");
+            }
+        }
+
+        protected override void Generate(CreateSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            string sequence = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            // START WITH is the current value in OpenEdge. NEXTVAL increments before returning.
+            long seed = SequenceSeed(operation.StartValue, operation.IncrementBy, operation.MinValue, operation.MaxValue);
+            builder.Append($"CREATE SEQUENCE {sequence} START WITH ")
+                .Append(seed.ToString(CultureInfo.InvariantCulture))
+                .Append(", INCREMENT BY ").Append(operation.IncrementBy.ToString(CultureInfo.InvariantCulture));
+            if (operation.MinValue is long min)
+            {
+                builder.Append(", MINVALUE ").Append(min.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (operation.MaxValue is long max)
+            {
+                builder.Append(", MAXVALUE ").Append(max.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (operation.IsCyclic)
+            {
+                builder.Append(", CYCLE");
+            }
+
+            base.EndStatement(builder);
+        }
+
+        protected override void Generate(AlterSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            SequenceOperation previous = operation.OldSequence;
+            string name = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            if (operation.IncrementBy != previous.IncrementBy)
+            {
+                string increment = operation.IncrementBy.ToString(CultureInfo.InvariantCulture);
+                this.AlterSequence(name, "INCREMENT BY " + increment, builder);
+            }
+
+            if (operation.MinValue != previous.MinValue)
+            {
+                string min = operation.MinValue?.ToString(CultureInfo.InvariantCulture);
+                this.AlterSequence(name, min == null ? "NOMINVALUE" : "MINVALUE " + min, builder);
+            }
+
+            if (operation.MaxValue != previous.MaxValue)
+            {
+                string max = operation.MaxValue?.ToString(CultureInfo.InvariantCulture);
+                this.AlterSequence(name, max == null ? "NOMAXVALUE" : "MAXVALUE " + max, builder);
+            }
+
+            if (operation.IsCyclic != previous.IsCyclic)
+            {
+                this.AlterSequence(name, operation.IsCyclic ? "CYCLE" : "NOCYCLE", builder);
+            }
+        }
+
+        protected override void Generate(RestartSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            ISequence sequence = model?.FindSequence(operation.Name, operation.Schema)
+                ?? throw new NotSupportedException("RestartSequence needs the sequence increment in the target model. Declare the sequence with HasSequence.");
+            long first = operation.StartValue ?? sequence.StartValue;
+            long seed = SequenceSeed(first, sequence.IncrementBy, sequence.MinValue, sequence.MaxValue);
+            string name = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            string current = seed.ToString(CultureInfo.InvariantCulture);
+            this.AlterSequence(name, "CURRVAL " + current, builder);
+        }
+
+        protected override void Generate(RenameSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
+            => throw new NotSupportedException("OpenEdge cannot rename a sequence. Create a new sequence and explicitly transfer the current value.");
+
+        private void AlterSequence(string name, string option, MigrationCommandListBuilder builder)
+        {
+            // Each ALTER accepts only one SET option.
+            builder.Append($"ALTER SEQUENCE {name} SET {option}");
+            base.EndStatement(builder);
+        }
+
+        private static long SequenceSeed(long first, int increment, long? minimum, long? maximum)
+        {
+            long seed = checked(first - increment);
+            if (increment == 0 || seed < minimum || seed > maximum || first < minimum || first > maximum)
+            {
+                throw new ArgumentOutOfRangeException(nameof(first),
+                    "The increment must be nonzero and both the first value and its predecessor must fit the OpenEdge sequence bounds.");
+            }
+
+            return seed;
+        }
+
+        protected override void Generate(SqlOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            string sql = operation.Sql.TrimEnd().TrimEnd(';');
+            builder.Append(sql);
+            base.EndStatement(builder, operation.SuppressTransaction);
+        }
+
+        protected override void Generate(InsertDataOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            IEnumerable<IReadOnlyModificationCommand> rows = base.GenerateModificationCommands(operation, model);
+            this.GenerateRows(rows, builder);
+        }
+
+        protected override void Generate(UpdateDataOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            IEnumerable<IReadOnlyModificationCommand> rows = base.GenerateModificationCommands(operation, model);
+            this.GenerateRows(rows, builder);
+        }
+
+        protected override void Generate(DeleteDataOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            IEnumerable<IReadOnlyModificationCommand> rows = base.GenerateModificationCommands(operation, model);
+            this.GenerateRows(rows, builder);
+        }
+
+        private void GenerateRows(IEnumerable<IReadOnlyModificationCommand> rows, MigrationCommandListBuilder builder)
+        {
+            foreach (IReadOnlyModificationCommand row in rows)
+            {
+                StringBuilder command = new StringBuilder();
+                switch (row.EntityState)
+                {
+                    case EntityState.Added:
+                        base.SqlGenerator.AppendInsertOperation(command, row, 0);
+                        break;
+                    case EntityState.Modified:
+                        base.SqlGenerator.AppendUpdateOperation(command, row, 0);
+                        break;
+                    case EntityState.Deleted:
+                        base.SqlGenerator.AppendDeleteOperation(command, row, 0);
+                        break;
+                    default:
+                        throw new InvalidOperationException($"Unexpected migration row state {row.EntityState}.");
+                }
+
+                string sql = command.ToString();
+                builder.Append(sql);
+                base.EndStatement(builder);
+            }
+        }
+    }
+}

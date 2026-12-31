@@ -1,6 +1,7 @@
 using EntityFrameworkCore.OpenEdge.Diagnostics.Internal;
 using EntityFrameworkCore.OpenEdge.Infrastructure.Internal;
 using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
+using EntityFrameworkCore.OpenEdge.Migrations.Internal;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 using EntityFrameworkCore.OpenEdge.Query.Sql.Internal;
@@ -12,6 +13,7 @@ using EntityFrameworkCore.OpenEdge.Update.Internal;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
@@ -19,45 +21,39 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace EntityFrameworkCore.OpenEdge.Extensions
 {
-    /*
-     * Contains configurations that make OpenEdge provider work with Entity Framework Core's dependency injection system.
-     * Essentially, when someone uses .UseOpenEdge(), this file describes all the OpenEdge-specific implementations
-     * that should be used instead of the default ones.
-     */
+    /// <summary>Registers the services used by the OpenEdge EF Core provider.</summary>
     public static class OpenEdgeServiceCollectionExtensions
     {
+        /// <summary>Adds the OpenEdge services with the lifetimes defined by EF Core.</summary>
         public static IServiceCollection AddEntityFrameworkOpenEdge(this IServiceCollection serviceCollection)
         {
-            var builder = new EntityFrameworkRelationalServicesBuilder(serviceCollection)
+            new EntityFrameworkRelationalServicesBuilder(serviceCollection)
                 .TryAdd<LoggingDefinitions, OpenEdgeLoggingDefinitions>()
                 .TryAdd<IDatabaseProvider, DatabaseProvider<OpenEdgeOptionsExtension>>()
                 .TryAdd<IRelationalTypeMappingSource, OpenEdgeTypeMappingSource>()
                 .TryAdd<ISqlGenerationHelper, OpenEdgeSqlGenerationHelper>()
-                .TryAdd<IConventionSetBuilder, OpenEdgeRelationalConventionSetBuilder>()
+                .TryAdd<IProviderConventionSetBuilder, OpenEdgeRelationalConventionSetBuilder>()
                 .TryAdd<IModelCustomizer, OpenEdgeModelCustomizer>()
+                .TryAdd<IModelCacheKeyFactory, OpenEdgeModelCacheKeyFactory>()
+                .TryAdd<IUpdateSqlGenerator, OpenEdgeUpdateSqlGenerator>()
                 .TryAdd<IModificationCommandBatchFactory, OpenEdgeModificationCommandBatchFactory>()
-                .TryAdd<IRelationalConnection>(p => p.GetService<IOpenEdgeRelationalConnection>())
+                .TryAdd<IRelationalConnection>(p => p.GetRequiredService<IOpenEdgeRelationalConnection>())
                 .TryAdd<IRelationalDatabaseCreator, OpenEdgeDatabaseCreator>()
+                .TryAdd<IRelationalTransactionFactory, OpenEdgeTransactionFactory>()
+                .TryAdd<IMigrationsSqlGenerator, OpenEdgeMigrationsSqlGenerator>()
+                .TryAdd<IHistoryRepository, OpenEdgeHistoryRepository>()
 
-                .TryAdd<IQueryTranslationPostprocessorFactory, OpenEdgeQueryTranslationPostprocessorFactory>()
                 .TryAdd<IRelationalParameterBasedSqlProcessorFactory, OpenEdgeParameterBasedSqlProcessorFactory>()
                 .TryAdd<IQuerySqlGeneratorFactory, OpenEdgeSqlGeneratorFactory>()
-                .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, OpenEdgeQueryableMethodTranslatingExpressionVisitorFactory>()
-                .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory,
-                    OpenEdgeSqlTranslatingExpressionVisitorFactory>()
 
                 .TryAdd<IMethodCallTranslatorProvider, OpenEdgeMethodCallTranslatorProvider>()
                 .TryAdd<IMemberTranslatorProvider, OpenEdgeMemberTranslatorProvider>()
                 
                 .TryAddProviderSpecificServices(b => b
                     .TryAddScoped<IOpenEdgeRelationalConnection, OpenEdgeRelationalConnection>()
-                );
+                )
+                .TryAddCoreServices();
 
-            builder.TryAddCoreServices();
-            
-            // Force registration of our UpdateSqlGenerator after all other services
-            serviceCollection.AddScoped<IUpdateSqlGenerator, OpenEdgeUpdateSqlGenerator>();
-            
             return serviceCollection;
         }
     }

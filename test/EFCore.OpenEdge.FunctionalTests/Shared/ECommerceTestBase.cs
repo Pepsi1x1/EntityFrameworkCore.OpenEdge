@@ -16,12 +16,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Shared
         protected ECommerceTestContext CreateContext()
         {
             DbContextOptions<ECommerceTestContext> options = base.CreateOptionsBuilder<ECommerceTestContext>().Options;
-            ECommerceTestContext context = new ECommerceTestContext(options);
-
-            // OpenEdge does not support savepoints.
-            context.Database.AutoSavepointsEnabled = false;
-
-            return context;
+            return new ECommerceTestContext(options);
         }
     }
 }

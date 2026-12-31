@@ -3,9 +3,6 @@ using EntityFrameworkCore.OpenEdge.Extensions;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 
-using EntityFrameworkCore.OpenEdge.Update.Internal;
-using Microsoft.EntityFrameworkCore.Update;
-
 namespace EntityFrameworkCore.OpenEdge.Infrastructure.Internal
 {
     /// <summary>
@@ -17,6 +14,7 @@ namespace EntityFrameworkCore.OpenEdge.Infrastructure.Internal
         private DbContextOptionsExtensionInfo _info;
         private string _defaultSchema;
         
+        /// <summary>Creates the default OpenEdge options.</summary>
         public OpenEdgeOptionsExtension()
         {
         }
@@ -45,18 +43,17 @@ namespace EntityFrameworkCore.OpenEdge.Infrastructure.Internal
         /// <returns>A new OpenEdgeOptionsExtension instance with the specified default schema.</returns>
         public virtual OpenEdgeOptionsExtension WithDefaultSchema(string defaultSchema)
         {
-            var clone = new OpenEdgeOptionsExtension(this);
+            OpenEdgeOptionsExtension clone = new OpenEdgeOptionsExtension(this);
             clone._defaultSchema = defaultSchema;
             return clone;
         }
 
+        /// <inheritdoc />
         public override void ApplyServices(IServiceCollection services)
         {
             services.AddEntityFrameworkOpenEdge();
-            services.AddScoped<IModificationCommandBatchFactory, OpenEdgeModificationCommandBatchFactory>();
         }
 
-        // ✅ Required nested class for EF Core 3.0+
         private sealed class OpenExtensionInfo : RelationalExtensionInfo
         {
             public OpenExtensionInfo(IDbContextOptionsExtension extension)
@@ -68,12 +65,10 @@ namespace EntityFrameworkCore.OpenEdge.Infrastructure.Internal
 
             public override string LogFragment => "using OpenEdge";
 
+            /// <inheritdoc />
             public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
             {
                 debugInfo["OpenEdge"] = "1";
-                
-                var openEdgeExtension = (OpenEdgeOptionsExtension)Extension;
-                debugInfo["OpenEdge:DefaultSchema"] = openEdgeExtension.DefaultSchema;
             }
             
         }
