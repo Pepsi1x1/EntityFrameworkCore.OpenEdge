@@ -1,4 +1,6 @@
-﻿using System;
+using System;
+using System.Reflection;
+using EntityFrameworkCore.OpenEdge.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.EntityFrameworkCore.Scaffolding;
@@ -6,33 +8,41 @@ using Microsoft.EntityFrameworkCore.Scaffolding;
 namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
 {
     /// <summary>
-    /// Code generator for OpenEdge database provider scaffolding.
+    /// Generates OpenEdge configuration for scaffolded contexts.
     /// </summary>
     public class OpenEdgeCodeGenerator : ProviderCodeGenerator
     {
+        private static readonly MethodInfo UseOpenEdgeMethod = typeof(OpenEdgeDbContextOptionsBuilderExtensions)
+            .GetMethod(nameof(OpenEdgeDbContextOptionsBuilderExtensions.UseOpenEdge),
+                [typeof(DbContextOptionsBuilder), typeof(string), typeof(Action<DbContextOptionsBuilder>)])!;
+
+        private static readonly MethodInfo ConfigureOpenEdgeMethod = typeof(OpenEdgeConnectionExtensions)
+            .GetMethod(nameof(OpenEdgeConnectionExtensions.ConfigureOpenEdge),
+                [typeof(DbContextOptionsBuilder), typeof(Action<OpenEdgeDbContextOptionsBuilder>)])!;
+
+        /// <summary>
+        /// Creates a generator for scaffolded context configuration.
+        /// </summary>
         public OpenEdgeCodeGenerator(ProviderCodeGeneratorDependencies dependencies)
             : base(dependencies)
         {
         }
-        
+
+        /// <summary>
+        /// Generates a UseOpenEdge call with an optional configuration delegate.
+        /// </summary>
         public override MethodCallCodeFragment GenerateUseProvider(
-            string connectionString, 
+            string connectionString,
             MethodCallCodeFragment providerOptions)
         {
-            // Get the MethodInfo for the UseOpenEdge extension method
-            var useOpenEdgeMethod = typeof(OpenEdgeDbContextOptionsBuilderExtensions)
-                .GetMethod(nameof(OpenEdgeDbContextOptionsBuilderExtensions.UseOpenEdge), 
-                    new[] { typeof(DbContextOptionsBuilder), typeof(string), typeof(System.Action<>).MakeGenericType(typeof(object)) });
-            
-            if (useOpenEdgeMethod == null)
+            MethodCallCodeFragment useProvider = new MethodCallCodeFragment(UseOpenEdgeMethod, connectionString);
+            if (providerOptions is null)
             {
-                throw new InvalidOperationException("Could not find UseOpenEdge method");
+                return useProvider;
             }
-            
-            return new MethodCallCodeFragment(
-                useOpenEdgeMethod, 
-                connectionString,
-                providerOptions);
+
+            NestedClosureCodeFragment configure = new NestedClosureCodeFragment("provider", providerOptions);
+            return useProvider.Chain(ConfigureOpenEdgeMethod, configure);
         }
     }
 }

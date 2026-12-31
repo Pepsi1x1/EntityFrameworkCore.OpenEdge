@@ -1,278 +1,108 @@
-// using System;
-// using System.IO;
-// using System.Linq;
-// using FluentAssertions;
-// using Microsoft.EntityFrameworkCore;
-// using Microsoft.EntityFrameworkCore.Design;
-// using Microsoft.Extensions.DependencyInjection;
-// using EFCore.OpenEdge.FunctionalTests.TestUtilities;
-// using Xunit;
-// using Xunit.Abstractions;
+using System.Data;
+using System.Data.Odbc;
+using System.Linq;
+using EFCore.OpenEdge.FunctionalTests.Shared;
+using EFCore.OpenEdge.FunctionalTests.Unit.Scaffolding;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Scaffolding;
+using Microsoft.EntityFrameworkCore.Scaffolding.Metadata;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
 
-// namespace EFCore.OpenEdge.FunctionalTests.Integration
-// {
-//     public class ScaffoldingTests : OpenEdgeTestBase
-//     {
-//         private readonly ITestOutputHelper _output;
+namespace EFCore.OpenEdge.FunctionalTests.Integration
+{
+    /// <summary>
+    /// Verifies the provider's design-time services against the SQL-created e-commerce schema.
+    /// </summary>
+    public sealed class ScaffoldingTests : ECommerceTestBase
+    {
+        /// <summary>
+        /// Table selections must include all columns in catalog order and the selected relationships only.
+        /// </summary>
+        [Fact]
+        public void ScaffoldTablesPreservesFacetsAndForeignKeys()
+        {
+            using ServiceProvider services = OpenEdgeDesignServiceProvider.Create();
+            IDatabaseModelFactory factory = services.GetRequiredService<IDatabaseModelFactory>();
+            DatabaseModelFactoryOptions options = new DatabaseModelFactoryOptions(
+                tables: ["pub.customers_test_provider", "orders_test_provider"]);
 
-//         public ScaffoldingTests(ITestOutputHelper output)
-//         {
-//             _output = output;
-//         }
+            using OdbcConnection connection = new OdbcConnection(base.ConnectionString);
+            connection.Open();
+            DatabaseModel model = factory.Create(connection, options);
 
-//         [Fact]
-//         public void Scaffolding_Should_Connect_To_Database()
-//         {
-//             try
-//             {
-//                 // Test basic database connection for scaffolding
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Try to open connection
-//                 context.Database.CanConnect().Should().BeTrue("Scaffolding requires database connectivity");
-                
-//                 _output.WriteLine("✅ Database connection for scaffolding successful");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Database connection for scaffolding failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+            Assert.Equal(ConnectionState.Open, connection.State);
+            Assert.Equal(connection.Database, model.DatabaseName);
+            Assert.Equal("PUB", model.DefaultSchema);
+            Assert.Collection(model.Tables,
+                table => Assert.Equal("CUSTOMERS_TEST_PROVIDER", table.Name),
+                table => Assert.Equal("ORDERS_TEST_PROVIDER", table.Name));
 
-//         [Fact]
-//         public void Scaffolding_Should_Read_System_Tables()
-//         {
-//             try
-//             {
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Test reading OpenEdge system tables that scaffolding uses
-//                 var query = "SELECT _file-name FROM pub._file WHERE _file-name LIKE '%TEST%'";
-                
-//                 using var command = context.Database.GetDbConnection().CreateCommand();
-//                 command.CommandText = query;
-                
-//                 context.Database.OpenConnection();
-//                 using var reader = command.ExecuteReader();
-                
-//                 var tableCount = 0;
-//                 while (reader.Read())
-//                 {
-//                     var tableName = reader.GetString(0);
-//                     _output.WriteLine($"Found table: {tableName}");
-//                     tableCount++;
-//                 }
-                
-//                 _output.WriteLine($"✅ Successfully read {tableCount} tables from OpenEdge system catalog");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Reading system tables failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+            DatabaseTable customers = model.Tables[0];
+            DatabaseTable orders = model.Tables[1];
+            Assert.Same(model, orders.Database);
+            Assert.Equal("PUB", orders.Schema);
+            string[] expectedColumns = ["ID", "CUSTOMERID", "ORDERDATE", "TOTALAMOUNT", "STATUS"];
+            Assert.Equal(expectedColumns, orders.Columns.Select(column => column.Name));
+            Assert.Equal("date", orders.Columns[2].StoreType);
+            Assert.Equal("decimal(10,2)", orders.Columns[3].StoreType);
+            Assert.False(orders.Columns[3].IsNullable);
+            Assert.Equal("character(50)", orders.Columns[4].StoreType);
+            Assert.True(orders.Columns[4].IsNullable);
+            Assert.Equal("bit", customers.Columns[^1].StoreType);
 
-//         [Fact]
-//         public void Scaffolding_Should_Handle_OpenEdge_Data_Types()
-//         {
-//             try
-//             {
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Test reading field information that scaffolding uses
-//                 var query = @"
-//                     SELECT _field-name, _data-type, _format 
-//                     FROM pub._field 
-//                     WHERE _file-recid = (
-//                         SELECT RECID(_file) 
-//                         FROM pub._file 
-//                         WHERE _file-name = 'CUSTOMERS_TEST_PROVIDER'
-//                     )";
-                
-//                 using var command = context.Database.GetDbConnection().CreateCommand();
-//                 command.CommandText = query;
-                
-//                 context.Database.OpenConnection();
-//                 using var reader = command.ExecuteReader();
-                
-//                 var fieldCount = 0;
-//                 while (reader.Read())
-//                 {
-//                     var fieldName = reader.GetString(0);
-//                     var dataType = reader.GetString(1);
-//                     var format = reader.IsDBNull(2) ? "NULL" : reader.GetString(2);
-                    
-//                     _output.WriteLine($"Field: {fieldName}, Type: {dataType}, Format: {format}");
-//                     fieldCount++;
-//                 }
-                
-//                 _output.WriteLine($"✅ Successfully read {fieldCount} field definitions");
-                
-//                 fieldCount.Should().BeGreaterThan(0, "Should find field definitions for scaffolding");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Reading field definitions failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+            DatabaseColumn primaryKey = Assert.Single(orders.PrimaryKey.Columns);
+            Assert.Same(orders.Columns[0], primaryKey);
+            Assert.Null(primaryKey.ValueGenerated);
+            DatabaseForeignKey relationship = Assert.Single(orders.ForeignKeys);
+            Assert.Same(customers, relationship.PrincipalTable);
+            Assert.Same(orders.Columns[1], Assert.Single(relationship.Columns));
+            Assert.Same(customers.Columns[0], Assert.Single(relationship.PrincipalColumns));
+            Assert.Equal(ReferentialAction.NoAction, relationship.OnDelete);
+            DatabaseIndex index = Assert.Single(orders.Indexes);
+            Assert.False(index.IsUnique);
+            Assert.Equal(relationship.Columns, index.Columns);
+        }
 
-//         [Fact]
-//         public void Scaffolding_Should_Handle_Schema_Information()
-//         {
-//             try
-//             {
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Test schema detection
-//                 var query = @"
-//                     SELECT DISTINCT _owner 
-//                     FROM pub._file 
-//                     WHERE _owner IS NOT NULL 
-//                     AND _owner <> ''";
-                
-//                 using var command = context.Database.GetDbConnection().CreateCommand();
-//                 command.CommandText = query;
-                
-//                 context.Database.OpenConnection();
-//                 using var reader = command.ExecuteReader();
-                
-//                 var schemaCount = 0;
-//                 while (reader.Read())
-//                 {
-//                     var schema = reader.GetString(0);
-//                     _output.WriteLine($"Found schema: {schema}");
-//                     schemaCount++;
-//                 }
-                
-//                 _output.WriteLine($"✅ Successfully detected {schemaCount} schemas");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Schema detection failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+        /// <summary>
+        /// An excluded principal must not leave a dangling relationship on the selected table.
+        /// </summary>
+        [Fact]
+        public void ScaffoldSingleTableExcludesOtherSchemasAndUnselectedPrincipals()
+        {
+            using ServiceProvider services = OpenEdgeDesignServiceProvider.Create();
+            IDatabaseModelFactory factory = services.GetRequiredService<IDatabaseModelFactory>();
+            DatabaseModelFactoryOptions options = new DatabaseModelFactoryOptions(
+                tables: ["\"PUB\".\"ORDERS_TEST_PROVIDER\"", "other.customers_test_provider"],
+                schemas: ["not_an_openedge_schema"]);
 
-//         [Fact]
-//         public void Scaffolding_Should_Handle_Primary_Keys()
-//         {
-//             try
-//             {
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Test primary key detection
-//                 var query = @"
-//                     SELECT _index-name, _field-name 
-//                     FROM pub._index-field 
-//                     WHERE _index-recid IN (
-//                         SELECT RECID(_index) 
-//                         FROM pub._index 
-//                         WHERE _index-name = 'CUSTOMERS_TEST_PROVIDER_PK' 
-//                         OR _primary = TRUE
-//                     )";
-                
-//                 using var command = context.Database.GetDbConnection().CreateCommand();
-//                 command.CommandText = query;
-                
-//                 context.Database.OpenConnection();
-//                 using var reader = command.ExecuteReader();
-                
-//                 var pkCount = 0;
-//                 while (reader.Read())
-//                 {
-//                     var indexName = reader.GetString(0);
-//                     var fieldName = reader.GetString(1);
-//                     _output.WriteLine($"Primary key field: {fieldName} in index {indexName}");
-//                     pkCount++;
-//                 }
-                
-//                 _output.WriteLine($"✅ Successfully found {pkCount} primary key fields");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Primary key detection failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+            using OdbcConnection connection = new OdbcConnection(base.ConnectionString);
+            DatabaseModel model = factory.Create(connection, options);
 
-//         [Fact]
-//         public void Scaffolding_Provider_Should_Be_Available()
-//         {
-//             try
-//             {
-//                 // Test that the OpenEdge scaffolding provider is properly registered
-//                 var services = new ServiceCollection();
-//                 services.AddEntityFrameworkOpenEdge();
-                
-//                 var serviceProvider = services.BuildServiceProvider();
-                
-//                 // Check if database model factory is available
-//                 var modelFactory = serviceProvider.GetService<Microsoft.EntityFrameworkCore.Scaffolding.IDatabaseModelFactory>();
-                
-//                 if (modelFactory != null)
-//                 {
-//                     _output.WriteLine("✅ Database model factory is available");
-//                 }
-//                 else
-//                 {
-//                     _output.WriteLine("⚠️ Database model factory not found - scaffolding may not work");
-//                 }
+            Assert.Equal(ConnectionState.Closed, connection.State);
+            DatabaseTable table = Assert.Single(model.Tables);
+            Assert.Equal("ORDERS_TEST_PROVIDER", table.Name);
+            Assert.Empty(table.ForeignKeys);
+        }
 
-//                 // The provider should be registered
-//                 var designServices = serviceProvider.GetServices<IDesignTimeServices>();
-//                 _output.WriteLine($"✅ Found {designServices.Count()} design-time services");
+        /// <summary>
+        /// Selecting a schema includes its user tables in addition to any explicit table names.
+        /// </summary>
+        [Fact]
+        public void SchemaSelectionIncludesAllUserTablesButExcludesSystemCatalogs()
+        {
+            using ServiceProvider services = OpenEdgeDesignServiceProvider.Create();
+            IDatabaseModelFactory factory = services.GetRequiredService<IDatabaseModelFactory>();
+            DatabaseModelFactoryOptions options = new DatabaseModelFactoryOptions(
+                tables: ["orders_test_provider"], schemas: ["pub"]);
 
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Scaffolding provider check failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
+            DatabaseModel model = factory.Create(base.ConnectionString, options);
 
-//         [Fact]
-//         public void Scaffolding_Should_Generate_Basic_Model()
-//         {
-//             try
-//             {
-//                 // This test verifies that scaffolding can generate a basic model
-//                 // In a real scenario, this would use the EF Core CLI tools
-                
-//                 using var context = new TestScaffoldContext(CreateOptions());
-                
-//                 // Verify we can read the basic table structure that would be scaffolded
-//                 var tables = new[] { "CUSTOMERS_TEST_PROVIDER", "PRODUCTS_TEST_PROVIDER" };
-                
-//                 foreach (var table in tables)
-//                 {
-//                     var query = $"SELECT COUNT(*) FROM pub.{table}";
-                    
-//                     using var command = context.Database.GetDbConnection().CreateCommand();
-//                     command.CommandText = query;
-                    
-//                     context.Database.OpenConnection();
-//                     var count = command.ExecuteScalar();
-                    
-//                     _output.WriteLine($"Table {table} has {count} records");
-//                 }
-                
-//                 _output.WriteLine("✅ Scaffolding can access test tables");
-//             }
-//             catch (Exception ex)
-//             {
-//                 _output.WriteLine($"❌ Basic model generation test failed: {ex.Message}");
-//                 throw;
-//             }
-//         }
-//     }
-
-//     // Simple test context for scaffolding verification
-//     public class TestScaffoldContext : DbContext
-//     {
-//         public TestScaffoldContext(DbContextOptions options) : base(options)
-//         {
-//         }
-//     }
-// }
+            Assert.All(model.Tables, table => Assert.Equal("PUB", table.Schema));
+            Assert.DoesNotContain(model.Tables, table => table.Name == "_File");
+            DatabaseTable items = Assert.Single(model.Tables, table => table.Name == "ORDER_ITEMS_TEST_PROVIDER");
+            Assert.Contains(items.ForeignKeys, key => key.PrincipalTable.Name == "ORDERS_TEST_PROVIDER");
+            Assert.Contains(items.ForeignKeys, key => key.PrincipalTable.Name == "PRODUCTS_TEST_PROVIDER");
+        }
+    }
+}
