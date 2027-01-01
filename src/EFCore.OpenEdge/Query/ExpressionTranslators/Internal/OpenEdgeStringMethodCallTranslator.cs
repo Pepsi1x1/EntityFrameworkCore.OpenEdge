@@ -42,9 +42,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 && arguments[0].Type == typeof(string)
                 && method.Name is nameof(Enumerable.FirstOrDefault) or nameof(Enumerable.LastOrDefault))
             {
-                SqlExpression one = sql.Constant(1);
-                string function = method.Name == nameof(Enumerable.FirstOrDefault) ? "LEFT" : "RIGHT";
-                return sql.Function(function, [arguments[0], one], true, [true, false], typeof(char));
+                return this.BoundaryCharacter(arguments[0], last: method.Name == nameof(Enumerable.LastOrDefault));
             }
 
             if (method.DeclaringType != typeof(string))
@@ -131,6 +129,25 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             };
         }
 
+        private SqlExpression BoundaryCharacter(SqlExpression input, bool last)
+        {
+            SqlExpression one = sql.Constant(1);
+            SqlExpression first = sql.Function("LEFT", [input, one], true, [true, false], typeof(char));
+            if (!last)
+            {
+                return first;
+            }
+
+            // RIGHT('', 1) can return the previous row's last character on OpenEdge.
+            // LEFT produces the empty value EF reads as default(char), preserving SQL NULL.
+            SqlExpression length = this.Length(input);
+            SqlExpression zero = sql.Constant(0);
+            SqlExpression empty = sql.Equal(length, zero);
+            SqlExpression right = sql.Function("RIGHT", [input, one], true, [true, false], typeof(char));
+            CaseWhenClause emptyInput = new CaseWhenClause(empty, first);
+            return sql.Case([emptyInput], right);
+        }
+
         private SqlExpression Character(SqlExpression expression)
         {
             if (expression is SqlConstantExpression { Value: char value })
@@ -147,6 +164,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             SqlExpression pattern;
             if (value is SqlConstantExpression { Value: string text })
             {
+                // OpenEdge's LIKE '%%' excludes the empty string.
+                if (text.Length == 0)
+                {
+                    return sql.IsNotNull(input);
+                }
+
                 string escaped = text.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_");
                 string literal = (prefix ? "%" : string.Empty) + escaped + (suffix ? "%" : string.Empty);
                 pattern = sql.Constant(literal);
@@ -233,6 +256,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 start = sql.Convert(start, typeof(int));
             }
 
+            // An empty search succeeds at the requested start only for non-null inputs.
+            // The implicit ELSE NULL also lets EF compensate nullable comparisons.
+            if (arguments[0] is SqlConstantExpression { Value: "" })
+            {
+                SqlExpression present = sql.IsNotNull(input);
+                CaseWhenClause found = new CaseWhenClause(present, start);
+                return sql.Case([found], null);
+            }
+
             SqlExpression offset = sql.Add(start, one);
             SqlExpression position = sql.Function(
                 "LOCATE", [arguments[0], input, offset], true, [true, true, true], typeof(int));
@@ -241,11 +273,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             SqlExpression index = sql.Subtract(position, one);
             // Keep CASE even for a constant search string. OpenEdge's constant
             // folding raises an internal error for a naked LOCATE(...) - 1.
-            SqlExpression emptyIndex = arguments[0] is SqlConstantExpression { Value: string { Length: > 0 } }
-                ? zero
-                : start;
             SqlExpression length = this.Length(arguments[0]);
             SqlExpression empty = sql.Equal(length, zero);
+            SqlExpression emptyIndex = zero;
+            if (arguments[0] is not SqlConstantExpression)
+            {
+                SqlExpression present = sql.IsNotNull(input);
+                empty = sql.AndAlso(empty, present);
+                emptyIndex = start;
+            }
+
             CaseWhenClause emptySearch = new CaseWhenClause(empty, emptyIndex);
             return sql.Case([emptySearch], index);
         }
