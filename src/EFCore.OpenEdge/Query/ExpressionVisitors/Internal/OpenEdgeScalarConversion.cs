@@ -2,6 +2,7 @@
 
 using System;
 using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -18,6 +19,11 @@ internal static class OpenEdgeScalarConversion
         IRelationalTypeMappingSource mappings)
     {
         SqlExpression value = conversion.Operand;
+        if (conversion.Type == typeof(DateTime) && OpenEdgeOffsetText.IsMapped(value))
+        {
+            return OpenEdgeOffsetText.Local(value, sql);
+        }
+
         if (conversion.TypeMapping is OpenEdgeTimestampTimezoneTypeMapping { Converter: null }
             && value.Type == typeof(DateTime))
         {
@@ -45,6 +51,12 @@ internal static class OpenEdgeScalarConversion
 
     internal static SqlBinaryExpression BindTimestamp(SqlBinaryExpression comparison, ISqlExpressionFactory sql)
     {
+        if (OpenEdgeOffsetText.IsMapped(comparison.Left) || OpenEdgeOffsetText.IsMapped(comparison.Right))
+        {
+            return comparison.Update(OpenEdgeOffsetText.Instant(comparison.Left, sql),
+                OpenEdgeOffsetText.Instant(comparison.Right, sql));
+        }
+
         bool first = comparison.Left is SqlParameterExpression;
         SqlExpression other = first ? comparison.Right : comparison.Left;
         if (other is not SqlFunctionExpression { IsBuiltIn: true, Name: "TO_TIMESTAMP_TZ" }

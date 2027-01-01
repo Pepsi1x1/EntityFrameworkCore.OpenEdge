@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
+using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -206,6 +207,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SqlExpression ProcessMembership(InExpression membership)
             {
+                if (OpenEdgeOffsetText.IsMapped(membership.Item) && membership.Values is { } values)
+                {
+                    SqlExpression[] instants = new SqlExpression[values.Count];
+                    for (int index = 0; index < values.Count; index++)
+                    {
+                        instants[index] = OpenEdgeOffsetText.Instant(values[index], sql);
+                    }
+
+                    return membership.Update(OpenEdgeOffsetText.Instant(membership.Item, sql), null, instants, null);
+                }
+
                 if (OpenEdgeSearchCondition.IsPredicate(membership.Item))
                 {
                     // IN compares scalar values. UNKNOWN must remain NULL even when

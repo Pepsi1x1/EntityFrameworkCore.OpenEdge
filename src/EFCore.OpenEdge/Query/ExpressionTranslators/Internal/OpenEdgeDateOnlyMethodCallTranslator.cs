@@ -55,22 +55,53 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             if (instance == null)
             {
-                return method.Name is nameof(DateOnly.FromDateTime) or nameof(TimeOnly.FromTimeSpan)
-                    ? sql.Convert(arguments[0], method.ReturnType)
-                    : null;
+                if (type == typeof(TimeOnly) && method.Name == nameof(TimeOnly.FromTimeSpan)
+                    && OpenEdgeTimeTicks.IsDuration(arguments[0]))
+                {
+                    return new OpenEdgeTimeTicks(sql).ToClock(arguments[0]);
+                }
+
+                if (method.Name is nameof(DateOnly.FromDateTime) or nameof(TimeOnly.FromTimeSpan))
+                {
+                    SqlExpression converted = sql.Convert(arguments[0], method.ReturnType);
+                    // Fix the source units before comparison type inference sees a
+                    // BIGINT-backed TimeOnly property on the other side.
+                    return method.ReturnType == typeof(TimeOnly) ? sql.ApplyDefaultTypeMapping(converted) : converted;
+                }
+
+                return null;
+            }
+
+            if (type == typeof(TimeOnly) && OpenEdgeTimeTicks.IsClock(instance))
+            {
+                OpenEdgeTimeTicks ticks = new OpenEdgeTimeTicks(sql);
+                if (method.Name == nameof(TimeOnly.ToTimeSpan))
+                {
+                    return ticks.ToDuration(instance);
+                }
+
+                if (method.Name == nameof(TimeOnly.IsBetween))
+                {
+                    return this.IsBetween(ticks.Read(instance), ticks.Read(arguments[0]), ticks.Read(arguments[1]));
+                }
+
+                if (arguments.Count == 1)
+                {
+                    return method.Name switch
+                    {
+                        nameof(TimeOnly.Add) => ticks.Add(instance, arguments[0]),
+                        nameof(TimeOnly.AddHours) => ticks.AddUnits(instance, arguments[0], TimeSpan.TicksPerHour),
+                        nameof(TimeOnly.AddMinutes) => ticks.AddUnits(instance, arguments[0], TimeSpan.TicksPerMinute),
+                        nameof(TimeOnly.CompareTo) when arguments[0].Type == typeof(TimeOnly)
+                            => this.Compare(ticks.Read(instance), ticks.Read(arguments[0])),
+                        _ => null
+                    };
+                }
             }
 
             if (type == typeof(TimeOnly) && method.Name == nameof(TimeOnly.IsBetween))
             {
-                SqlExpression normal = sql.LessThan(arguments[0], arguments[1]);
-                SqlExpression from = sql.GreaterThanOrEqual(instance, arguments[0]);
-                SqlExpression until = sql.LessThan(instance, arguments[1]);
-                SqlExpression within = sql.AndAlso(from, until);
-                SqlExpression sameDay = sql.AndAlso(normal, within);
-                SqlExpression crossesMidnight = sql.GreaterThan(arguments[0], arguments[1]);
-                SqlExpression overlaps = sql.OrElse(from, until);
-                SqlExpression overnight = sql.AndAlso(crossesMidnight, overlaps);
-                return sql.OrElse(sameDay, overnight);
+                return this.IsBetween(instance, arguments[0], arguments[1]);
             }
 
             if (arguments.Count != 1)
@@ -111,6 +142,19 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 : result;
         }
 
+        private SqlExpression IsBetween(SqlExpression instance, SqlExpression start, SqlExpression end)
+        {
+            SqlExpression normal = sql.LessThan(start, end);
+            SqlExpression from = sql.GreaterThanOrEqual(instance, start);
+            SqlExpression until = sql.LessThan(instance, end);
+            SqlExpression within = sql.AndAlso(from, until);
+            SqlExpression sameDay = sql.AndAlso(normal, within);
+            SqlExpression crossesMidnight = sql.GreaterThan(start, end);
+            SqlExpression overlaps = sql.OrElse(from, until);
+            SqlExpression overnight = sql.AndAlso(crossesMidnight, overlaps);
+            return sql.OrElse(sameDay, overnight);
+        }
+
         private SqlExpression Compare(SqlExpression left, SqlExpression right)
         {
             SqlExpression less = sql.LessThan(left, right);
@@ -149,6 +193,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         private SqlExpression CombineDateAndTime(SqlExpression date, SqlExpression time)
         {
+            if (OpenEdgeTimeTicks.IsClock(time))
+            {
+                SqlExpression ticks = sql.Convert(time, typeof(long));
+                SqlExpression amount = sql.Divide(ticks, sql.Constant(TimeSpan.TicksPerMillisecond));
+                return this.AddInterval("SQL_TSI_FRAC_SECOND", amount, date);
+            }
+
             if (time is SqlConstantExpression constant)
             {
                 long? ticks = constant.Value switch

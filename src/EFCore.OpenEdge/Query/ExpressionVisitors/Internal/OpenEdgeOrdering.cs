@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -152,12 +153,25 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 {
                     Alias: null, Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table],
                     Orderings.Count: > 0, IsDistinct: false, GroupBy.Count: 0, Offset: null, Limit: null
-                } || select.Orderings.Count >= key.Columns.Count)
+                })
             {
                 return null;
             }
 
-            for (int i = 0; i < select.Orderings.Count; i++)
+            int prefix = select.Orderings.Count;
+            if (prefix == 1 && IsTickOrder(select.Orderings[0].Expression, table, key))
+            {
+                // Several rows can carry the same clock time or interval. Keep the
+                // requested temporal ordering first, then order only those ties.
+                prefix = 0;
+            }
+
+            if (prefix >= key.Columns.Count)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < prefix; i++)
             {
                 if (select.Orderings[i].Expression is not ColumnExpression ordered
                     || ordered.TableAlias != table.Alias || ordered.Name != key.Columns[i].Name)
@@ -175,13 +189,27 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return null;
                 }
 
-                if (i >= select.Orderings.Count)
+                if (i >= prefix)
                 {
                     orderings.Add(new OrderingExpression(column, ascending: true));
                 }
             }
 
             return orderings;
+        }
+
+        private static bool IsTickOrder(SqlExpression expression, TableExpression table, IUniqueConstraint key)
+        {
+            if (expression is SqlUnaryExpression { OperatorType: ExpressionType.Convert } cast
+                && (OpenEdgeTimeTicks.IsClock(cast) || OpenEdgeTimeTicks.IsDuration(cast)))
+            {
+                expression = cast.Operand;
+            }
+
+            return expression is ColumnExpression column
+                && column.TableAlias == table.Alias
+                && (OpenEdgeTimeTicks.IsClock(column) || OpenEdgeTimeTicks.IsDuration(column))
+                && !key.Columns.Any(part => part.Name == column.Name);
         }
 
         private static bool ContainsScalarSubquery(SqlExpression expression)

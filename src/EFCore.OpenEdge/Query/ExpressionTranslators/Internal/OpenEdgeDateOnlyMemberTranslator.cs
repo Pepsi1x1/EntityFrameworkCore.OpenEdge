@@ -7,7 +7,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 {
@@ -53,6 +52,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 };
             }
 
+            if (type == typeof(DateTimeOffset) && OpenEdgeOffsetText.IsMapped(instance)
+                && OpenEdgeOffsetText.Component(instance, member.Name, sql) is { } component)
+            {
+                return component;
+            }
+
             if (member.Name is nameof(DateTime.Microsecond) or nameof(DateTime.Nanosecond)
                 or nameof(TimeSpan.Microseconds) or nameof(TimeSpan.Nanoseconds))
             {
@@ -87,8 +92,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 return this.DurationComponent(instance, member.Name, TimeSpan.TicksPerMillisecond);
             }
 
-            if (type == typeof(TimeSpan) && instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            if (OpenEdgeTimeTicks.IsDuration(instance) || OpenEdgeTimeTicks.IsClock(instance))
             {
+                if (member.Name == nameof(TimeOnly.Ticks))
+                {
+                    return sql.Convert(instance, typeof(long));
+                }
+
                 return this.DurationComponent(instance, member.Name, 1);
             }
 
@@ -155,19 +165,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         private SqlExpression? SubmillisecondComponent(SqlExpression instance, bool nanoseconds)
         {
-            if (instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            if (OpenEdgeTimeTicks.IsDuration(instance) || OpenEdgeTimeTicks.IsClock(instance))
             {
-                // OpenEdge MOD rounds BIGINT through floating point. At MaxValue
-                // that changes the last tick from 7 to 8. Read only the required
-                // decimal digits and take ABS on the suffix to avoid overflow at MinValue.
                 SqlExpression ticks = sql.Convert(instance, typeof(long));
-                SqlExpression text = sql.Convert(ticks, typeof(string));
-                SqlExpression length = sql.Constant(nanoseconds ? 1 : 4);
-                SqlExpression suffix = sql.Function("RIGHT", [text, length], true, [true, false], typeof(string));
-                SqlExpression digits = sql.Convert(suffix, typeof(int));
-                SqlExpression magnitude = sql.Function("ABS", [digits], true, [true], typeof(int));
-                SqlExpression sign = sql.Function("SIGN", [ticks], true, [true], typeof(int));
-                SqlExpression remainder = sql.Multiply(sign, magnitude);
+                SqlExpression remainder = new OpenEdgeTimeTicks(sql).SignedSuffix(ticks, nanoseconds ? 1 : 4);
                 return nanoseconds
                     ? sql.Multiply(remainder, sql.Constant((int)TimeSpan.NanosecondsPerTick))
                     : sql.Divide(remainder, sql.Constant((int)TimeSpan.TicksPerMicrosecond));
@@ -195,6 +196,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 return sql.Divide(total, day);
             }
 
+            if (ticksPerUnit == 1)
+            {
+                duration = OpenEdgeTimeTicks.IsDuration(instance)
+                    ? new OpenEdgeTimeTicks(sql).WholeMilliseconds(duration)
+                    : sql.Divide(duration, sql.Constant(TimeSpan.TicksPerMillisecond));
+                ticksPerUnit = TimeSpan.TicksPerMillisecond;
+            }
+
             if (member == nameof(TimeSpan.Days))
             {
                 SqlExpression day = sql.Constant(TimeSpan.TicksPerDay / ticksPerUnit);
@@ -204,10 +213,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             (long period, long unit) = member switch
             {
-                nameof(TimeSpan.Hours) => (TimeSpan.TicksPerDay, TimeSpan.TicksPerHour),
-                nameof(TimeSpan.Minutes) => (TimeSpan.TicksPerHour, TimeSpan.TicksPerMinute),
-                nameof(TimeSpan.Seconds) => (TimeSpan.TicksPerMinute, TimeSpan.TicksPerSecond),
-                nameof(TimeSpan.Milliseconds) => (TimeSpan.TicksPerSecond, TimeSpan.TicksPerMillisecond),
+                nameof(TimeSpan.Hours) or nameof(TimeOnly.Hour) => (TimeSpan.TicksPerDay, TimeSpan.TicksPerHour),
+                nameof(TimeSpan.Minutes) or nameof(TimeOnly.Minute) => (TimeSpan.TicksPerHour, TimeSpan.TicksPerMinute),
+                nameof(TimeSpan.Seconds) or nameof(TimeOnly.Second) => (TimeSpan.TicksPerMinute, TimeSpan.TicksPerSecond),
+                nameof(TimeSpan.Milliseconds) or nameof(TimeOnly.Millisecond) => (TimeSpan.TicksPerSecond, TimeSpan.TicksPerMillisecond),
                 _ => (0L, 0L)
             };
             if (period == 0)

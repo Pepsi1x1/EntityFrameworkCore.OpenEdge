@@ -1,6 +1,7 @@
 using System;
 using System.Threading.Tasks;
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using EntityFrameworkCore.OpenEdge.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query.Translations;
 using Microsoft.EntityFrameworkCore.TestModels.BasicTypesModel;
@@ -32,6 +33,18 @@ namespace EFCore.OpenEdge.SpecificationTests.Query.Translations
             // Binary scalar functions require VARBINARY rather than a streamed BLOB.
             modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(BYTE_ARRAY_LENGTH);
             modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(BYTE_ARRAY_LENGTH);
+
+            // ODBC TIME has whole-second precision. The opt-in BIGINT converters
+            // round-trip the upstream clock and duration values without truncation.
+            modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.TimeOnly).HasConversion<long>();
+            modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.TimeSpan).HasConversion<long>();
+            modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.TimeOnly).HasConversion<long>();
+            modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.TimeSpan).HasConversion<long>();
+
+            modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.DateTimeOffset)
+                .HasConversion<OpenEdgeDateTimeOffsetConverter>();
+            modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.DateTimeOffset)
+                .HasConversion<OpenEdgeDateTimeOffsetConverter>();
         }
 
         /// <inheritdoc />
@@ -48,24 +61,17 @@ namespace EFCore.OpenEdge.SpecificationTests.Query.Translations
 
         private static BasicTypesData CreateData()
         {
-            // Keep every upstream row and assertion. OpenEdge timestamps store milliseconds
-            // and the ODBC TIME wire type exposes whole seconds. Use those precisions for
-            // both the seed and EF's independent in-memory reference data.
+            // Keep every upstream row and assertion. Only native timestamps require
+            // millisecond precision in the seed and the in-memory reference data.
             BasicTypesData data = new BasicTypesData();
             foreach (BasicTypesEntity entity in data.BasicTypesEntities)
             {
                 entity.DateTime = Truncate(entity.DateTime);
-                entity.DateTimeOffset = Truncate(entity.DateTimeOffset);
-                entity.TimeOnly = Truncate(entity.TimeOnly);
-                entity.TimeSpan = Truncate(entity.TimeSpan);
             }
 
             foreach (NullableBasicTypesEntity entity in data.NullableBasicTypesEntities)
             {
                 entity.DateTime = entity.DateTime is DateTime date ? Truncate(date) : null;
-                entity.DateTimeOffset = entity.DateTimeOffset is DateTimeOffset offset ? Truncate(offset) : null;
-                entity.TimeOnly = entity.TimeOnly is TimeOnly time ? Truncate(time) : null;
-                entity.TimeSpan = entity.TimeSpan is TimeSpan duration ? Truncate(duration) : null;
             }
 
             return data;
@@ -73,14 +79,5 @@ namespace EFCore.OpenEdge.SpecificationTests.Query.Translations
 
         private static DateTime Truncate(DateTime value)
             => value.AddTicks(-(value.Ticks % TimeSpan.TicksPerMillisecond));
-
-        private static DateTimeOffset Truncate(DateTimeOffset value)
-            => value.AddTicks(-(value.Ticks % TimeSpan.TicksPerMillisecond));
-
-        private static TimeOnly Truncate(TimeOnly value)
-            => new TimeOnly(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond);
-
-        private static TimeSpan Truncate(TimeSpan value)
-            => new TimeSpan(value.Ticks - value.Ticks % TimeSpan.TicksPerSecond);
     }
 }

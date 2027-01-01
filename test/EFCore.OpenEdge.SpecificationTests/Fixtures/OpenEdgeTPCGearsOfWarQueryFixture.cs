@@ -13,6 +13,6 @@ public sealed class OpenEdgeTPCGearsOfWarQueryFixture : Microsoft.EntityFramewor
     protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
     {
         base.OnModelCreating(modelBuilder, context);
-        OpenEdgeGearsOfWarModel.ConfigureDuration(modelBuilder);
+        OpenEdgeGearsOfWarModel.ConfigureTemporalProperties(modelBuilder);
     }
 }

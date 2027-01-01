@@ -2,6 +2,7 @@
 
 using System;
 using System.Globalization;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -107,10 +108,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
         }
 
         internal SqlExpression Now()
-            => sql.Function("SYSTIMESTAMP_TZ", [], false, [], typeof(DateTimeOffset));
+            => sql.Function("SYSTIMESTAMP_TZ", [], false, [], typeof(DateTimeOffset), OpenEdgeTimestampTimezoneTypeMapping.Default);
 
         internal SqlExpression Utc(SqlExpression timestamp)
         {
+            if (OpenEdgeOffsetText.IsMapped(timestamp))
+            {
+                return OpenEdgeOffsetText.Utc(timestamp, sql);
+            }
+
             SqlExpression local = sql.Convert(timestamp, typeof(DateTime));
             SqlExpression minutes = this.OffsetMinutes(timestamp);
             SqlExpression inverse = sql.Negate(minutes);
@@ -129,7 +135,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
         {
             SqlExpression date = sql.Convert(dateTime, typeof(string));
             SqlExpression text = sql.Add(date, suffix);
-            return sql.Function("TO_TIMESTAMP_TZ", [text], true, [true], typeof(DateTimeOffset));
+            return sql.Function("TO_TIMESTAMP_TZ", [text], true, [true], typeof(DateTimeOffset),
+                OpenEdgeTimestampTimezoneTypeMapping.Default);
         }
 
         internal SqlExpression AddMinutes(SqlExpression timestamp, SqlExpression count)
@@ -168,6 +175,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         internal SqlExpression OffsetMinutes(SqlExpression timestamp)
         {
+            if (OpenEdgeOffsetText.IsMapped(timestamp))
+            {
+                return OpenEdgeOffsetText.OffsetMinutes(timestamp, sql);
+            }
+
             // TZH contains a sign separated by a space from the two-hour digits.
             SqlExpression text = this.OffsetText(timestamp);
             SqlExpression one = sql.Constant(1);

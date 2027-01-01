@@ -176,6 +176,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 && this.Visit(binaryExpression.Left) is SqlExpression end
                 && this.Visit(binaryExpression.Right) is SqlExpression start)
             {
+                if (OpenEdgeTimeTicks.IsClock(end) || OpenEdgeTimeTicks.IsClock(start))
+                {
+                    return new OpenEdgeTimeTicks(this._sql).Subtract(end, start);
+                }
+
                 OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(this._sql);
                 SqlExpression milliseconds = clock.Difference("SQL_TSI_FRAC_SECOND", start, end);
                 SqlExpression unit = this._sql.Fragment("SQL_TSI_FRAC_SECOND");
@@ -186,6 +191,21 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             }
 
             Expression translated = base.VisitBinary(binaryExpression);
+            if (leftType == typeof(TimeOnly)
+                && translated is SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal or ExpressionType.NotEqual
+                        or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+                        or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+                } clockComparison
+                && OpenEdgeTimeTicks.IsClock(clockComparison.Left) != OpenEdgeTimeTicks.IsClock(clockComparison.Right))
+            {
+                OpenEdgeTimeTicks ticks = new OpenEdgeTimeTicks(this._sql);
+                SqlExpression leftClock = this._sql.ApplyDefaultTypeMapping(ticks.Read(clockComparison.Left));
+                SqlExpression rightClock = this._sql.ApplyDefaultTypeMapping(ticks.Read(clockComparison.Right));
+                return clockComparison.Update(leftClock, rightClock);
+            }
+
             return binaryExpression.NodeType is ExpressionType.AndAlso or ExpressionType.OrElse
                 ? OpenEdgeByteAccess.ApplyLengthGuard(translated, this._sql)
                 : translated;
