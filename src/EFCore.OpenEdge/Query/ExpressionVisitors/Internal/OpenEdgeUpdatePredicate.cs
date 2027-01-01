@@ -225,6 +225,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     => InScope(query.Predicate, new HashSet<string>(aliases, aliases.Comparer) { table.Alias }),
                 SqlUnaryExpression unary => InScope(unary.Operand, aliases),
                 SqlBinaryExpression binary => InScope(binary.Left, aliases) && InScope(binary.Right, aliases),
+                CaseExpression conditional => InScope(conditional.Operand, aliases)
+                    && conditional.WhenClauses.All(clause => InScope(clause.Test, aliases) && InScope(clause.Result, aliases))
+                    && InScope(conditional.ElseResult, aliases),
                 InExpression { Values: { } values } membership => InScope(membership.Item, aliases)
                     && values.All(value => InScope(value, aliases)),
                 LikeExpression like => InScope(like.Match, aliases) && InScope(like.Pattern, aliases)
@@ -286,10 +289,35 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     => unary.Update(operand),
                 SqlBinaryExpression binary when BindToTarget(binary.Left, alias, page) is { } left
                     && BindToTarget(binary.Right, alias, page) is { } right => binary.Update(left, right),
+                CaseExpression conditional => BindCase(conditional, alias, page),
                 SqlFunctionExpression { IsBuiltIn: true, Instance: null, Arguments: { Count: > 0 } arguments } function
                     => BindFunction(function, arguments, alias, page),
                 _ => null
             };
+
+        private static SqlExpression? BindCase(CaseExpression conditional, string alias, SelectExpression? page)
+        {
+            SqlExpression? operand = conditional.Operand == null ? null : BindToTarget(conditional.Operand, alias, page);
+            SqlExpression? fallback = conditional.ElseResult == null ? null : BindToTarget(conditional.ElseResult, alias, page);
+            if (conditional.Operand != null && operand == null || conditional.ElseResult != null && fallback == null)
+            {
+                return null;
+            }
+
+            List<CaseWhenClause> clauses = [];
+            foreach (CaseWhenClause clause in conditional.WhenClauses)
+            {
+                if (BindToTarget(clause.Test, alias, page) is not { } test
+                    || BindToTarget(clause.Result, alias, page) is not { } result)
+                {
+                    return null;
+                }
+
+                clauses.Add(new CaseWhenClause(test, result));
+            }
+
+            return conditional.Update(operand, clauses, fallback);
+        }
 
         private static SqlExpression? BindFunction(
             SqlFunctionExpression function,

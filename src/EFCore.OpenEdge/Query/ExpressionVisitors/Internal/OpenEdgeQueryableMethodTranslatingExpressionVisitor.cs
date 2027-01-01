@@ -13,6 +13,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Turns bounded JSON collections into a query over their zero-based positions.</summary>
 internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : RelationalQueryableMethodTranslatingExpressionVisitor
 {
+    private bool _translatingUpdate;
+
     internal OpenEdgeQueryableMethodTranslatingExpressionVisitor(
         QueryableMethodTranslatingExpressionVisitorDependencies dependencies,
         RelationalQueryableMethodTranslatingExpressionVisitorDependencies relationalDependencies,
@@ -28,6 +30,38 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
 
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
         => new OpenEdgeQueryableMethodTranslatingExpressionVisitor(this);
+
+    protected override UpdateExpression TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
+    {
+        bool previous = this._translatingUpdate;
+        this._translatingUpdate = true;
+        try
+        {
+            return base.TranslateExecuteUpdate(source, setters);
+        }
+        finally
+        {
+            this._translatingUpdate = previous;
+        }
+    }
+
+    protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
+    {
+        // EF visits a primitive indexer again when binding a SetProperty target.
+        // Retain the array column and index until it builds the partial setter.
+        if (this._translatingUpdate && OpenEdgePrimitiveUpdate.Bind(methodCallExpression, item => base.TranslateExpression(item)) is { } target)
+        {
+            return target;
+        }
+
+        return base.VisitMethodCall(methodCallExpression);
+    }
+
+    protected override SqlExpression? GenerateJsonPartialUpdateSetter(
+        Expression target, SqlExpression value, ref SqlExpression? existingSetterValue)
+        => existingSetterValue == null && OpenEdgePrimitiveUpdate.Rewrite(target, value, base.RelationalDependencies) is { } updated
+            ? updated
+            : base.GenerateJsonPartialUpdateSetter(target, value, ref existingSetterValue);
 
     protected override Expression VisitExtension(Expression extensionExpression)
     {

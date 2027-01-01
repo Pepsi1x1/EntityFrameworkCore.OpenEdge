@@ -30,6 +30,38 @@ public sealed class NavigationsBulkUpdateOpenEdgeTest(OpenEdgeNavigationsFixture
     public override Task Delete_optional_associate()
         => AssertForeignKeyViolationAsync(base.Delete_optional_associate);
 
+    /// <summary>Read the arrays back in EF's rollback transaction, including updates with no matching element.</summary>
+    [Theory]
+    [InlineData(0, int.MinValue)]
+    [InlineData(1, 99)]
+    [InlineData(2, int.MaxValue)]
+    [InlineData(-1, 42)]
+    [InlineData(int.MaxValue, 42)]
+    public Task UpdateIntegerArrayElementPreservesOtherValuesAsync(int index, int replacement)
+    {
+        int count = base.Fixture.Data.RootEntities.Count;
+        return base.AssertUpdate(
+            source => source.Set<RootEntity>(),
+            root => root,
+            setters => setters.SetProperty(root => root.RequiredAssociate.Ints[index], replacement),
+            count,
+            (before, after) =>
+            {
+                Assert.Equal(count, before.Count);
+                Assert.Equal(before.Select(root => root.Id), after.Select(root => root.Id));
+                for (int i = 0; i < before.Count; i++)
+                {
+                    int[] expected = [.. before[i].RequiredAssociate.Ints];
+                    if (index >= 0 && index < expected.Length)
+                    {
+                        expected[index] = replacement;
+                    }
+
+                    Assert.Equal(expected, after[i].RequiredAssociate.Ints);
+                }
+            });
+    }
+
     /// <inheritdoc />
     public override Task Update_property_on_projected_associate_with_OrderBy_Skip()
     {

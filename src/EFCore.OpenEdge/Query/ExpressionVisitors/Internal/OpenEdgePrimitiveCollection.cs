@@ -211,7 +211,7 @@ internal static class OpenEdgePrimitiveCollection
         };
     }
 
-    private static bool IsScalarArray(RelationalTypeMapping mapping)
+    internal static bool IsScalarArray(RelationalTypeMapping mapping)
     {
         // Quoted strings, custom JSON writers and nested arrays can all contain
         // delimiters in an element. Never apply a token search to those mappings.
@@ -231,7 +231,7 @@ internal static class OpenEdgePrimitiveCollection
         };
     }
 
-    private static SqlExpression Delimit(ColumnExpression column, ISqlExpressionFactory sql)
+    internal static SqlExpression Compact(ColumnExpression column, ISqlExpressionFactory sql)
     {
         SqlExpression result = Replace(column, " ", string.Empty, sql);
         SqlExpression empty = sql.Constant(string.Empty);
@@ -243,6 +243,12 @@ internal static class OpenEdgePrimitiveCollection
             result = sql.Function("REPLACE", [result, whitespace, empty], true, [true, false, false], typeof(string));
         }
 
+        return result;
+    }
+
+    internal static SqlExpression Delimit(ColumnExpression column, ISqlExpressionFactory sql)
+    {
+        SqlExpression result = Compact(column, sql);
         // Replace the two brackets in place. Each value (even the first and
         // last) is now delimited on both sides without growing a full VARCHAR.
         SqlExpression left = Replace(result, "[", ",", sql);
@@ -282,7 +288,7 @@ internal static class OpenEdgePrimitiveCollection
         return sql.Function("SUBSTRING", [list, one, end], true, [true, false, true], typeof(string));
     }
 
-    private static SqlExpression Bound(SqlExpression value, bool index, ISqlExpressionFactory sql)
+    internal static SqlExpression Bound(SqlExpression value, bool index, ISqlExpressionFactory sql)
     {
         // Negative Skip/Take counts behave as zero. A negative element index
         // cannot identify a row. Bound before adding to avoid Int32 overflow.
@@ -303,7 +309,7 @@ internal static class OpenEdgePrimitiveCollection
         return sql.Case([negativeValue, largeValue], value);
     }
 
-    private static SqlExpression Delimiter(SqlExpression list, SqlExpression index, int offset, ISqlExpressionFactory sql)
+    internal static SqlExpression Delimiter(SqlExpression list, SqlExpression index, int offset, ISqlExpressionFactory sql)
     {
         SqlExpression occurrence;
         if (index is SqlConstantExpression { Value: int number } constant)
