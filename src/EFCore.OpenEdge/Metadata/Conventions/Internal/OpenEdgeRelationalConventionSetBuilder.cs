@@ -22,6 +22,7 @@ namespace EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal
             ConventionSet.AddBefore(conventions.ModelFinalizingConventions, joins, typeof(SharedTableConvention));
             conventions.Add(new OpenEdgeForeignKeyNameConvention());
             conventions.Add(new OpenEdgeDeleteConvention());
+            conventions.Add(new OpenEdgeRowsAffectedConvention());
             return conventions;
         }
     }

@@ -89,6 +89,12 @@ Omit `HasSequence` when the sequence is managed outside migrations. `Add` and `A
 
 Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated non-key values are read back in the same transaction using the complete key. A server-generated key that is unknown at insert time cannot be used for that lookup.
 
+### Stored procedure row counts
+
+For an update or delete mapped with `HasRowsAffectedReturnValue()`, declare an **`OUT INTEGER` parameter last** in the OpenEdge procedure. For example, a procedure with two inputs could declare `(IN pId INTEGER, IN pName VARCHAR(255), OUT pCount INTEGER)`. Assign the affected row count to `pCount` after executing the statement. EF uses this output to detect concurrency conflicts.
+
+OpenEdge binds procedure parameters by position. The provider maps this return value to the final output parameter when it builds the model. Explicit `HasRowsAffectedParameter()` and `HasRowsAffectedResultColumn()` mappings keep their declared positions.
+
 ### Creating and evolving a schema
 
 Start the physical database and its SQL broker with the OpenEdge administration tools. Grant the application access to the appropriate owner and catalog objects. Use one of the following approaches.
