@@ -26,6 +26,8 @@ public static class OpenEdgeJsonFunctions
     /// in ascending, descending or original order. Absent elements return zero.
     /// A leading ^ returns 1 followed by a bit per array element. A set bit
     /// marks the first occurrence of a structurally equal JSON value.
+    /// ^C:depth followed by a pointer counts structurally distinct subtrees
+    /// projected from array elements. Null and missing projections form one group.
     /// A leading + requests path existence with P-prefixed property names and
     /// I-prefixed indices. Present values including JSON null return 11, missing paths return 10.
     /// $MX:outer:inner and $MN:outer:inner sum the maximum or minimum integer
@@ -62,8 +64,9 @@ public static class OpenEdgeJsonFunctions
         if (doc == null || pointer == null) return "0";
         boolean maximum = pointer.startsWith("$MX:");
         boolean nested = maximum || pointer.startsWith("$MN:");
+        boolean projected = pointer.startsWith("^C:");
         final String MISSING;
-        if (nested) MISSING = "10";
+        if (nested || projected) MISSING = "10";
         else MISSING = "0";
         int outerDepth = -1;
         long extreme = 0;
@@ -120,6 +123,16 @@ public static class OpenEdgeJsonFunctions
             offset = pointer.length();
         }
         String[] tokens = new String[MAX_DEPTH];
+        int projectDepth = -1;
+        if (projected) {
+            offset = pointer.indexOf('/');
+            if (offset < 4) return MISSING;
+            try {
+                projectDepth = Integer.parseInt(pointer.substring(3, offset));
+            } catch (NumberFormatException invalid) {
+                return MISSING;
+            }
+        }
         if (pointer.startsWith("!") || nested) {
             int colon = pointer.indexOf(':', 4);
             int slash = pointer.indexOf('/');
@@ -159,6 +172,12 @@ public static class OpenEdgeJsonFunctions
             tokens[count++] = token.toString();
         }
 
+        java.util.List<String> projection = null;
+        if (projected) {
+            if (projectDepth < 0 || projectDepth >= count || count == MAX_DEPTH) return MISSING;
+            projection = java.util.Arrays.asList(tokens).subList(projectDepth, count);
+            count = projectDepth;
+        }
         if (rank) count = 1;
         else if (arrayDepth >= count) return MISSING;
 
@@ -198,6 +217,7 @@ public static class OpenEdgeJsonFunctions
                 if (cursor == length && nested) return "1" + total.toString();
                 if (cursor == length && arrayDepth >= 0) return Integer.toString(matches);
                 if (cursor == length && measure) return Integer.toString(arrayLength);
+                if (cursor == length && projected) return "1" + Integer.toString(seen.size());
                 if (cursor == length && distinct) return mask.toString();
                 if (cursor == length && exists) {
                     if (found) return "11";
@@ -215,7 +235,19 @@ public static class OpenEdgeJsonFunctions
                     element.put(new java.util.ArrayList<Object>(relative), component);
                     component = null;
                     if (parent == count) {
-                        if (seen.add(element)) mask.append('1');
+                        if (projected) {
+                            // Compare only the projected subtree. Missing and
+                            // explicit null are both SQL NULL. Empty containers
+                            // keep their typed marker, distinct from NULL.
+                            if (element.get(projection) == null) element.clear();
+                            java.util.Iterator<java.util.List<Object>> keys = element.keySet().iterator();
+                            while (keys.hasNext()) {
+                                java.util.List<Object> path = keys.next();
+                                if (path.size() < projection.size()
+                                    || !projection.equals(path.subList(0, projection.size()))) keys.remove();
+                            }
+                            seen.add(element);
+                        } else if (seen.add(element)) mask.append('1');
                         else mask.append('0');
                         element = null;
                     } else {

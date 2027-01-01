@@ -53,6 +53,53 @@ public sealed class OpenEdgeJsonNestedAggregateTests
         Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
+    /// <summary>Each distinct projected array counts once, independent of the parent object's other fields.</summary>
+    [Fact]
+    public void CountsDistinctNestedCollections()
+    {
+        using ShippingContext context = new ShippingContext();
+        string sql = context.Set<Shipment>().Where(shipment =>
+            shipment.Containers.Select(container => container.Lines).Distinct().Count() == 2).ToQueryString();
+
+        Assert.Contains("'^C:0/Lines'", sql);
+        Assert.Contains("UPGRADE_EF_JSON_TOKEN_FOR_DISTINCT_COUNT", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+        Assert.Equal(1, sql.Split("EF_JSON_TOKEN\"").Length - 1);
+    }
+
+    /// <summary>An absent optional document contributes no distinct nested collections.</summary>
+    [Fact]
+    public void CountsProjectedCollectionsFromOptionalDocuments()
+    {
+        using ShippingContext context = new ShippingContext();
+        string sql = context.Set<Shipment>().Select(shipment =>
+            shipment.Load!.Containers.Select(container => container.Lines).Distinct().LongCount()).ToQueryString();
+
+        Assert.Contains("'^C:1/Containers/Lines'", sql);
+        Assert.Contains("\"Load\" IS NULL", sql);
+        Assert.Contains("THEN '0'", sql);
+        Assert.Contains("bigint", sql, System.StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>String projections still use the SQL collation and filters must precede deduplication.</summary>
+    [Fact]
+    public void DoesNotCountOtherProjectionsAsNestedCollections()
+    {
+        using ShippingContext context = new ShippingContext();
+        IQueryable<Shipment> shipments = context.Set<Shipment>();
+        string strings = shipments.Select(shipment =>
+            shipment.Containers.Select(container => container.Label).Distinct().Count()).ToQueryString();
+        string filtered = shipments.Select(shipment => shipment.Containers.Where(container => container.Label == "A")
+            .Select(container => container.Lines).Distinct().Count()).ToQueryString();
+
+        Assert.DoesNotContain("'^C:", strings);
+        Assert.DoesNotContain("'^C:", filtered);
+        Assert.Contains("SELECT DISTINCT", strings);
+        Assert.Contains("'/Label'", filtered);
+    }
+
     /// <summary>Filtering either input changes the set of values and must survive translation.</summary>
     [Fact]
     public void DoesNotDropFiltersInsideEitherArray()
@@ -97,6 +144,13 @@ public sealed class OpenEdgeJsonNestedAggregateTests
                     manifest.OwnsMany(value => value.Packages, packages =>
                         packages.OwnsMany(package => package.Costs).HasJsonPropertyName("costs/list"));
                 });
+                entity.ComplexProperty(shipment => shipment.Load, load =>
+                {
+                    load.ToJson();
+                    load.Metadata.ComplexType.SetContainerColumnType("varchar(4096)");
+                    load.ComplexCollection(value => value.Containers, containers =>
+                        containers.ComplexCollection(container => container.Lines));
+                });
                 entity.ComplexCollection(shipment => shipment.Containers, containers =>
                 {
                     containers.ToJson();
@@ -112,6 +166,7 @@ public sealed class OpenEdgeJsonNestedAggregateTests
         public int Id { get; set; }
         public List<Package> Packages { get; set; } = [];
         public Manifest? Manifest { get; set; }
+        public Load? Load { get; set; }
         public List<Container> Containers { get; set; } = [];
     }
 
@@ -132,8 +187,15 @@ public sealed class OpenEdgeJsonNestedAggregateTests
         public long? Adjustment { get; set; }
     }
 
+    private sealed class Load
+    {
+        public int Weight { get; set; }
+        public List<Container> Containers { get; set; } = [];
+    }
+
     private sealed class Container
     {
+        public string? Label { get; set; }
         public List<Line> Lines { get; set; } = [];
     }
 

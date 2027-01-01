@@ -225,19 +225,22 @@ command.ExecuteNonQuery();
 
 **Upgrading an existing installation** requires replacing the provider’s earlier `EF_JSON_TOKEN` in each affected schema before running collection queries, nested aggregates or path checks. Verify that the installed definition belongs to this provider before removing it. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above with the same schema. Application queries never install or replace the function.
 
-Run this check in each schema, replacing `Support` with the schema name. Expect `2`, `110`, `11` and `13`, in that order. A `0` indicates an unsupported operation. An older definition can silently return an empty result for collection or path queries. For nested sums the provider forces a numeric conversion error when it receives the unsupported marker. If generated SQL contains `UPGRADE_EF_JSON_TOKEN_FOR_NESTED_SUM` and gives a conversion error, check the installed version with this query.
+Run this check in each schema, replacing `Support` with the schema name. Expect `2`, `110`, `11`, `13` and `12`, in that order. A `0` indicates an unsupported operation. An older definition can silently return an empty result for collection or path queries. For nested sums and distinct counts of projected JSON collections, the provider forces a numeric conversion error on an unsupported operation. If generated SQL contains `UPGRADE_EF_JSON_TOKEN_FOR_` and gives a conversion error, check the installed version with this query.
 
 ```sql
 SELECT "Support"."EF_JSON_TOKEN"('[2,null,2]', '@A/0'),
        "Support"."EF_JSON_TOKEN"('[{},{}]', '^'),
        "Support"."EF_JSON_TOKEN"('{"k":null}', '+/Pk'),
-       "Support"."EF_JSON_TOKEN"('[{"a":[{"n":1},{"n":3}]}]', '$MX:0:2/a/n')
+       "Support"."EF_JSON_TOKEN"('[{"a":[{"n":1},{"n":3}]}]', '$MX:0:2/a/n'),
+       "Support"."EF_JSON_TOKEN"('[{"a":[]},{},{"a":null}]', '^C:0/a')
 FROM SYSPROGRESS.SYSCALCTABLE
 ```
 
 Sorted pages of `int` and `int?` arrays use one-based ranks, with nulls first in ascending order and ties resolved by array position. Simple integer comparisons can filter the values before paging.
 
 For two unfiltered JSON arrays, `shipment.Packages.Sum(p => p.Costs.Max(c => c.Amount))` and the equivalent `Min` expression scan the document once. The field may be a signed 32-bit or 64-bit integer, including a nullable integer. Empty arrays and missing or null amounts contribute nothing to the sum.
+
+`shipment.Containers.Select(c => c.Lines).Distinct().Count()` compares only the projected JSON collections. Missing and null projections count as one distinct value. An empty array is a separate value. An absent or empty outer array has a count of zero.
 
 For `Distinct()` on an unfiltered array of JSON objects, the provider keeps the first occurrence of each value. Comparison includes all stored fields, ignores object key order and whitespace outside strings, and preserves nested array order. Missing fields differ from explicit JSON nulls.
 

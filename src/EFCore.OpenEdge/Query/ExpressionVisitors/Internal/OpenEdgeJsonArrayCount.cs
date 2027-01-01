@@ -52,7 +52,9 @@ internal static class OpenEdgeJsonArrayCount
 
         if (aggregate.Subquery is { Tables: [SelectExpression page], Predicate: null })
         {
-            return CountPage(aggregate, page, sql);
+            return page.IsDistinct
+                ? OpenEdgeJsonNestedAggregate.CountDistinct(aggregate, page, sql, mappings)
+                : CountPage(aggregate, page, sql);
         }
 
         SqlExpression? count = CountMatches(aggregate.Subquery, sql, mappings);
