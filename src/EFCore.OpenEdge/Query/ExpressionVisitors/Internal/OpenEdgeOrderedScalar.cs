@@ -1,0 +1,135 @@
+#nullable enable
+
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Query.Sql.Internal;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
+{
+    /// <summary>Resolves first-child sort keys without a nested correlated FETCH inside a derived page.</summary>
+    internal static class OpenEdgeOrderedScalar
+    {
+        internal static SelectExpression Rewrite(
+            SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        {
+            if (select.Alias == null || select.Tables is not [TableExpression parent]
+                || select.IsDistinct || select.GroupBy.Count != 0 || select.Having != null
+                || select is { Offset: null, Limit: null })
+            {
+                return select;
+            }
+
+            // OpenEdgeOrdering has already resolved computed sort keys to one-based
+            // projection positions. Keep those positions and their aliases unchanged.
+            ProjectionExpression[]? projections = null;
+            foreach (OrderingExpression ordering in select.Orderings)
+            {
+                if (ordering.Expression is not SqlFragmentExpression ordinal
+                    || !int.TryParse(ordinal.Sql, NumberStyles.None, CultureInfo.InvariantCulture, out int position)
+                    || position < 1 || position > select.Projection.Count)
+                {
+                    continue;
+                }
+
+                ProjectionExpression projection = select.Projection[position - 1];
+                if (projection.Expression is ScalarSubqueryExpression scalar
+                    && RankFirst(scalar, parent.Alias, sql, mappings) is { } ranked)
+                {
+                    projections ??= [.. select.Projection];
+                    projections[position - 1] = projection.Update(ranked);
+                }
+            }
+
+            return projections == null
+                ? select
+                : select.Update(select.Tables, select.Predicate, select.GroupBy, select.Having,
+                    projections, select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static ScalarSubqueryExpression? RankFirst(
+            ScalarSubqueryExpression scalar, string parent, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        {
+            SelectExpression child = scalar.Subquery;
+            if (child.Alias != null || child.Tables is not [TableExpression table] || table.Alias == parent
+                || child.Projection is not [{ Expression: ColumnExpression value }] || value.TableAlias != table.Alias
+                || child.IsDistinct || child.GroupBy.Count != 0 || child.Having != null || child.Predicate == null
+                || child.Limit is not SqlConstantExpression { Value: 1 } || child.Offset != null || child.Orderings.Count == 0)
+            {
+                return null;
+            }
+
+            List<SqlExpression> partitions = new List<SqlExpression>();
+            SqlExpression? filter = null;
+            if (!Split(child.Predicate, parent, table.Alias, partitions, ref filter, sql) || partitions.Count == 0)
+            {
+                return null;
+            }
+
+            // Preserve the outer correlation in the scalar query. Only the local
+            // filters belong in the count of preceding rows in this partition.
+            SelectExpression candidates = child.Update(child.Tables, filter, [], null, child.Projection, [], null, null);
+            RelationalTypeMapping number = mappings.GetMapping(typeof(long));
+            RowNumberExpression row = new RowNumberExpression(partitions, child.Orderings, number);
+            RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
+            OpenEdgeRowNumberPredicate rank = new OpenEdgeRowNumberPredicate(boolean);
+            SqlExpression? throughCurrent = rank.Create(candidates, row);
+            if (throughCurrent == null)
+            {
+                return null;
+            }
+
+            SqlExpression star = sql.Fragment("*");
+            SqlExpression count = sql.Function("COUNT", [star], false, [false], typeof(long), number);
+            ProjectionExpression total = new ProjectionExpression(count, string.Empty);
+            SelectExpression ranked = child.Update(rank.Tables, throughCurrent, [], null, [total], [], null, null);
+            ScalarSubqueryExpression position = new ScalarSubqueryExpression(ranked);
+            SqlExpression one = sql.Constant(1L, number);
+            SqlExpression first = sql.Equal(position, one);
+            SqlExpression predicate = sql.AndAlso(child.Predicate, first);
+            SelectExpression result = child.Update(child.Tables, predicate, [], null, child.Projection, [], null, null);
+            return scalar.Update(result);
+        }
+
+        private static bool Split(SqlExpression predicate, string parent, string child,
+            List<SqlExpression> partitions, ref SqlExpression? filter, ISqlExpressionFactory sql)
+        {
+            if (predicate is SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } conjunction)
+            {
+                return Split(conjunction.Left, parent, child, partitions, ref filter, sql)
+                    && Split(conjunction.Right, parent, child, partitions, ref filter, sql);
+            }
+
+            if (predicate is SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+                } && (left.TableAlias == parent && right.TableAlias == child
+                    || right.TableAlias == parent && left.TableAlias == child))
+            {
+                partitions.Add(left.TableAlias == child ? left : right);
+                return true;
+            }
+
+            if (!IsLocal(predicate, child))
+            {
+                return false;
+            }
+
+            filter = filter == null ? predicate : sql.AndAlso(filter, predicate);
+            return true;
+        }
+
+        private static bool IsLocal(SqlExpression expression, string child)
+            => expression switch
+            {
+                SqlConstantExpression or SqlParameterExpression => true,
+                ColumnExpression column => column.TableAlias == child,
+                SqlBinaryExpression binary => IsLocal(binary.Left, child) && IsLocal(binary.Right, child),
+                SqlUnaryExpression unary => IsLocal(unary.Operand, child),
+                _ => false
+            };
+    }
+}

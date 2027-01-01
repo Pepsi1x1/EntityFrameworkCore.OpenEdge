@@ -232,10 +232,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
                 if (current.IsNullable)
                 {
-                    // OpenEdge places NULL after all non-null values in ascending order.
-                    SqlExpression nullLast = this.NullTest(ascending ? current : other, isNull: true);
-                    SqlExpression nonNullFirst = this.NullTest(ascending ? other : current, isNull: false);
-                    SqlExpression nulls = this.Binary(ExpressionType.AndAlso, nullLast, nonNullFirst);
+                    // LINQ places nulls first ascending and last descending. Equal
+                    // nulls still compare the remaining keys, including the tie-breaker.
+                    SqlExpression nullFirst = this.NullTest(ascending ? other : current, isNull: true);
+                    SqlExpression nonNullLast = this.NullTest(ascending ? current : other, isNull: false);
+                    SqlExpression nulls = this.Binary(ExpressionType.AndAlso, nullFirst, nonNullLast);
                     earlier = this.Binary(ExpressionType.OrElse, earlier, nulls);
                 }
                 else if (suffix == null)

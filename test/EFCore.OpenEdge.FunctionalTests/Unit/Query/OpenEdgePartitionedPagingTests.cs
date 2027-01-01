@@ -1,5 +1,6 @@
 using System.Linq;
 using EFCore.OpenEdge.FunctionalTests.Shared;
+using EFCore.OpenEdge.FunctionalTests.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -26,20 +27,30 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.Contains("\"oe_rank_o\".\"Id\" <= \"o\".\"Id\"", sql);
         }
 
-        /// <summary>A nullable partition and ordering require null-aware comparisons.</summary>
-        [Fact]
-        public void FirstInGroupIncludesNullPartitionAndSortsNullsLast()
+        /// <summary>A null partition stays together and null email ties must still compare the primary key.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void FirstInGroupUsesLinqNullOrdering(bool descending)
         {
             using ECommerceTestContext context = CreateContext();
-            string sql = context.Customers.GroupBy(customer => customer.City)
-                .Select(group => group.OrderBy(customer => customer.Email).First())
-                .ToQueryString();
+            IQueryable<IGrouping<string, Customer>> groups = context.Customers.GroupBy(customer => customer.City);
+            IQueryable<Customer> first = descending
+                ? groups.Select(group => group.OrderByDescending(customer => customer.Email).First())
+                : groups.Select(group => group.OrderBy(customer => customer.Email).First());
+            string sql = first.ToQueryString();
+
+            const string CANDIDATE = "\"oe_rank_\\w+\"[.]\"Email\"";
+            const string CURRENT = "\"(?!oe_rank_)\\w+\"[.]\"Email\"";
+            string nullKey = descending ? CURRENT : CANDIDATE;
+            string nonNullKey = descending ? CANDIDATE : CURRENT;
 
             Assert.DoesNotContain("ROW_NUMBER", sql);
             Assert.Contains("SELECT COUNT(*) FROM", sql);
             Assert.Contains("\"City\" IS NULL", sql);
-            Assert.Contains("\"Email\" IS NOT NULL", sql);
-            Assert.Contains("\"Email\" IS NULL", sql);
+            Assert.Matches($"{nullKey} IS NULL AND {nonNullKey} IS NOT NULL", sql);
+            Assert.Matches($"{CANDIDATE} IS NULL AND {CURRENT} IS NULL", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" <= \"\\w+\"[.]\"Id\"", sql);
         }
 
         private static ECommerceTestContext CreateContext()

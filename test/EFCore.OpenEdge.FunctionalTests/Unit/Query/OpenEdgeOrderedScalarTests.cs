@@ -1,0 +1,60 @@
+using System.Linq;
+using EFCore.OpenEdge.FunctionalTests.Shared;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
+
+/// <summary>Checks correlated first-child ordering keys inside a limited parent query.</summary>
+public sealed class OpenEdgeOrderedScalarTests
+{
+    /// <summary>The child predicate, null order and primary key all participate in selecting the first value.</summary>
+    [Fact]
+    public void RanksOnlyFilteredChildrenBeforePagingTheParent()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Include(customer => customer.Orders)
+            .OrderByDescending(customer => customer.Orders.Where(order => order.Id > 1)
+                .OrderByDescending(order => order.Status)
+                .Select(order => order.Status)
+                .FirstOrDefault())
+            .ThenBy(customer => customer.Id)
+            .Take(2)
+            .ToQueryString();
+
+        Assert.Matches("SELECT COUNT\\(\\*\\)\\s+FROM ", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" > 1", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"CustomerId\" = \"\\w+\"[.]\"CustomerId\"", sql);
+        Assert.Matches("\"(?!oe_rank_)\\w+\"[.]\"Status\" IS NULL AND \"oe_rank_\\w+\"[.]\"Status\" IS NOT NULL", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Status\" IS NULL AND \"\\w+\"[.]\"Status\" IS NULL", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" <= \"\\w+\"[.]\"Id\"", sql);
+        Assert.DoesNotContain("FETCH FIRST 1 ROWS ONLY", sql);
+        Assert.Matches("ORDER BY [0-9]+ DESC, \"\\w+\"[.]\"Id\"\\s+FETCH FIRST 2 ROWS ONLY", sql);
+    }
+
+    /// <summary>A dependent filter involving the parent cannot be copied into an independent rank.</summary>
+    [Fact]
+    public void RetainsNonEqualityOuterFilters()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Include(customer => customer.Orders)
+            .OrderBy(customer => customer.Orders.Where(order => order.Id > customer.Age)
+                .OrderBy(order => order.Id)
+                .Select(order => order.Status)
+                .FirstOrDefault())
+            .Take(2)
+            .ToQueryString();
+
+        Assert.DoesNotContain("oe_rank_", sql);
+        Assert.Matches("\"Id\" > \"\\w+\"[.]\"Age\"", sql);
+        Assert.Contains("FETCH FIRST 1 ROWS ONLY", sql);
+    }
+
+    private static ECommerceTestContext CreateContext()
+    {
+        DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
+            .UseOpenEdge("DSN=Offline")
+            .Options;
+        return new ECommerceTestContext(options);
+    }
+}

@@ -67,6 +67,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     this._inProjection = true;
                     Expression result = base.VisitExtension(node);
                     this._inProjection = previous;
+                    if (node is ProjectionExpression original && result is ProjectionExpression projectedValue
+                        && ProjectsLiftedBoolean(original.Expression))
+                    {
+                        return projectedValue.Update(this.AsCaseResult(projectedValue.Expression, preserveUnknown: true));
+                    }
+
                     return result is SqlFunctionExpression { Arguments: { } inputs } projected && projected.Type == typeof(bool)
                         ? this.ProcessBooleanCoalesce(projected, inputs)
                         : result;
@@ -145,6 +151,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             private SelectExpression ProcessSelect(SelectExpression select)
             {
                 select = OpenEdgeJsonGrouping.Rewrite(select, sql, mappings);
+                select = OpenEdgeOrderedScalar.Rewrite(select, sql, mappings);
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 foreach (ProjectionExpression projection in select.Projection)
                 {
@@ -258,6 +265,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 SqlExpression leftValue = this.AsBitValue(binary.Left);
                 SqlExpression rightValue = this.AsBitValue(binary.Right);
                 return binary.Update(leftValue, rightValue);
+            }
+
+            private static bool ProjectsLiftedBoolean(SqlExpression expression)
+            {
+                // SQL NOT and logical AND/OR have the same three-valued truth table
+                // as the lifted C# operators on bool?. A comparison such as flag == false
+                // is different: its projected CLR result is never null.
+                return expression.Type == typeof(bool) && expression switch
+                {
+                    SqlUnaryExpression { OperatorType: ExpressionType.Not, Operand: ColumnExpression { IsNullable: true } } => true,
+                    SqlBinaryExpression { OperatorType: ExpressionType.AndAlso or ExpressionType.OrElse } binary =>
+                        binary.Left is ColumnExpression { IsNullable: true } || binary.Right is ColumnExpression { IsNullable: true },
+                    _ => false
+                };
             }
 
             private SqlExpression ProcessNegation(SqlUnaryExpression unary)

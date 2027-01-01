@@ -324,6 +324,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         }
 
 
+        /// <inheritdoc />
+        protected override Expression VisitOrdering(OrderingExpression orderingExpression)
+        {
+            // OpenEdge sorts NULL above every value. LINQ's default comparer puts
+            // it below every value, so reverse the null bucket with the key.
+            if (orderingExpression.Expression is ColumnExpression { IsNullable: true } column)
+            {
+                base.Sql.Append("CASE WHEN ");
+                this.VisitColumn(column);
+                base.Sql.Append(" IS NULL THEN 0 ELSE 1 END");
+                base.Sql.Append(orderingExpression.IsAscending ? ", " : " DESC, ");
+            }
+
+            return base.VisitOrdering(orderingExpression);
+        }
+
         protected override Expression VisitProjection(ProjectionExpression projection)
         {
             SqlExpression value = PreserveStringLength(projection.Expression);
@@ -345,12 +361,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 return base.VisitProjection(projection);
             }
 
-            if (value is ColumnExpression { IsNullable: true } or ScalarSubqueryExpression
+            if (value is ColumnExpression { IsNullable: true } or ScalarSubqueryExpression or CaseExpression
                 || value is ColumnExpression column
                 && this._projectionSource?.Tables is [FromSqlExpression raw] && column.TableAlias == raw.Alias)
             {
-                // A scalar subquery or raw SQL can yield NULL even for a required model
-                // property. Preserve it for EF's null checks and materialization errors.
+                // CASE, scalar subqueries and raw SQL can yield NULL even for a required
+                // model property. Preserve that third value through the BIT conversion.
                 base.Sql.Append("CAST(");
                 base.Visit(value);
                 base.Sql.Append(" AS INT)");
