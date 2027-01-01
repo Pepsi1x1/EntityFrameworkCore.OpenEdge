@@ -1,4 +1,5 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
@@ -7,4 +8,10 @@ namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
 public sealed class OpenEdgeOwnedNavigationsFixture : Microsoft.EntityFrameworkCore.Query.Associations.OwnedNavigations.OwnedNavigationsRelationalFixtureBase
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
+    {
+        base.OnModelCreating(modelBuilder, context);
+        OpenEdgeOwnedAssociationModel.MapNestedCollection(modelBuilder);
+    }
 }
