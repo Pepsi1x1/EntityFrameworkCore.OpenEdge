@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
@@ -48,9 +49,25 @@ internal static class OpenEdgeNestedProjection
                     : column);
             }
 
-            if (projections != null)
+            // A nested collection may repeat an equality between the current
+            // row and its parent. Every surviving row already satisfies it,
+            // including EF's null compensation. Never remove a child filter.
+            SqlExpression? filter = nested.Predicate;
+            if (join is OuterApplyExpression or CrossApplyExpression
+                && filter != null && collection.Predicate is { } required
+                && OpenEdgeCorrelatedApply.Equality(filter, sql) is
+                    { Left: ColumnExpression left, Right: ColumnExpression right }
+                && !string.Equals(left.TableAlias, child.Alias, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(right.TableAlias, child.Alias, StringComparison.OrdinalIgnoreCase)
+                && OpenEdgeCorrelatedApply.Conjuncts(required).Contains(filter))
             {
-                SelectExpression source = nested.Update(nested.Tables, nested.Predicate, [], null, projections, [], null, null);
+                filter = null;
+            }
+
+            if (projections != null || filter != nested.Predicate)
+            {
+                SelectExpression source = nested.Update(nested.Tables, filter, [], null,
+                    projections ?? nested.Projection, [], null, null);
                 TableExpressionBase[] tables = [.. collection.Tables];
                 tables[index] = join switch
                 {
@@ -61,7 +78,7 @@ internal static class OpenEdgeNestedProjection
                 };
                 SelectExpression updated = collection.Update(tables, collection.Predicate, collection.GroupBy, null,
                     collection.Projection, [], null, null);
-                collection = new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(updated);
+                collection = lifted.Count == 0 ? updated : new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(updated);
                 // With ancestor values removed, the remaining APPLY can be
                 // translated in its immediate parent's scope.
                 if (join is OuterApplyExpression or CrossApplyExpression)

@@ -171,21 +171,20 @@ internal static class OpenEdgeCorrelatedApply
         IReadOnlyList<TableExpressionBase> sources = collection.Tables;
         if (collection.Predicate is not { } predicate)
         {
-            if (lifted.Count != 0)
-            {
-                return select;
-            }
-
             // After simplifying the predicate, a collection may no longer
             // reference its parent. OUTER APPLY still needs a null row when
-            // the grouping or its input is empty.
+            // the grouping or its input is empty. Keep the presence markers
+            // for any parent values projected by the collection.
+            SelectExpression childRows = collection.Update(sources, null, collection.GroupBy, null,
+                projections, [], null, null);
             TableExpressionBase[] independent = [.. select.Tables];
             SqlExpression one = sql.ApplyDefaultTypeMapping(sql.Constant(1));
             independent[index] = optional
-                ? new LeftJoinExpression(collection, sql.Equal(one, one))
-                : new CrossJoinExpression(collection);
-            return select.Update(independent, select.Predicate, select.GroupBy, select.Having,
+                ? new LeftJoinExpression(childRows, sql.Equal(one, one))
+                : new CrossJoinExpression(childRows);
+            SelectExpression joined = select.Update(independent, select.Predicate, select.GroupBy, select.Having,
                 select.Projection, select.Orderings, select.Offset, select.Limit);
+            return lifted.Count == 0 ? joined : new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(joined);
         }
 
         if (!optional && lifted.Count == 0 && IsParentFilter(predicate, parents))
@@ -480,7 +479,7 @@ internal static class OpenEdgeCorrelatedApply
             _ => false
         };
 
-    private static IEnumerable<SqlExpression> Conjuncts(SqlExpression expression)
+    internal static IEnumerable<SqlExpression> Conjuncts(SqlExpression expression)
         => expression is SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } conjunction
             ? Conjuncts(conjunction.Left).Concat(Conjuncts(conjunction.Right))
             : [expression];

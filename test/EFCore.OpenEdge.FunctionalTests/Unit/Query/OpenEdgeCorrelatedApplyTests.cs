@@ -261,6 +261,29 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Contains("\"Id\" > 2", sql);
     }
 
+    /// <summary>Repeated parent filters do not constrain the innermost table, even after DISTINCT.</summary>
+    [Fact]
+    public void ReusesTheRequiredParentEqualityForNestedRows()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Orders = context.Orders.Where(order => order.CustomerId == customer.Id && order.Id > 1).Distinct()
+                .Select(order => new
+                {
+                    order.Id,
+                    Matches = context.OrderItems.Where(item => order.CustomerId == customer.Id)
+                        .Select(item => new { item.Id, Parent = order.Id }).ToList()
+                }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("1 AS \"Parent\"", sql);
+        Assert.Matches("\"Parent\" IS NOT NULL THEN \"\\w+\"[.]\"Id\"", sql);
+        Assert.Contains("\"Id\" > 1", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
