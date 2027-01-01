@@ -4,6 +4,7 @@ using System;
 using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -17,6 +18,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
     {
         private const string SINGLE_ROW_SOURCE = " FROM SYSPROGRESS.SYSCALCTABLE";
         private readonly IRelationalTypeMappingSource _typeMappingSource;
+        private SelectExpression? _projectionSource;
         private bool _insideCase;
         private TableExpression? _writeTarget;
 
@@ -204,6 +206,45 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
             return base.Visit(expression.Json);
         }
+
+        protected override void GenerateProjection(SelectExpression selectExpression)
+        {
+            SelectExpression? previous = this._projectionSource;
+            this._projectionSource = selectExpression;
+            base.GenerateProjection(selectExpression);
+            this._projectionSource = previous;
+        }
+
+        protected override Expression VisitRowNumber(RowNumberExpression rowNumberExpression)
+        {
+            // A count against the same keyed source can emulate ROW_NUMBER without
+            // changing multiplicity. Do not assume a key survives a join or grouping.
+            if (this._projectionSource is not
+                {
+                    Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table],
+                    GroupBy.Count: 0, Having: null, IsDistinct: false
+                } source)
+            {
+                return base.VisitRowNumber(rowNumberExpression);
+            }
+
+            TableExpression candidate = table.WithAlias("oe_rank_" + table.Alias);
+            RelationalTypeMapping boolean = this._typeMappingSource.GetMapping(typeof(bool));
+            OpenEdgeRowNumberPredicate builder = new OpenEdgeRowNumberPredicate(table, candidate, boolean);
+            SqlExpression? predicate = builder.Create(source, rowNumberExpression, key);
+            if (predicate == null)
+            {
+                return base.VisitRowNumber(rowNumberExpression);
+            }
+
+            base.Sql.Append("(SELECT COUNT(*) FROM ");
+            base.Visit(candidate);
+            base.Sql.Append(" WHERE ");
+            base.Visit(predicate);
+            base.Sql.Append(")");
+            return rowNumberExpression;
+        }
+
 
         protected override Expression VisitProjection(ProjectionExpression projection)
         {
