@@ -30,9 +30,11 @@ internal static class OpenEdgePrimitiveSetCount
             return null;
         }
 
-        bool arrayFirst = operation.Source1.Tables is [FromSqlExpression];
-        SelectExpression array = arrayFirst ? operation.Source1 : operation.Source2;
-        SelectExpression independent = arrayFirst ? operation.Source2 : operation.Source1;
+        SelectExpression left = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source1) : operation.Source1;
+        SelectExpression right = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source2) : operation.Source2;
+        bool arrayFirst = left.Tables is [FromSqlExpression];
+        SelectExpression array = arrayFirst ? left : right;
+        SelectExpression independent = arrayFirst ? right : left;
         if (array is not { Tables: [FromSqlExpression positions], Predicate: { } predicate }
             || positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION)?.Value is not string name
             || independent is not { Tables: [ValuesExpression { RowValues: { Count: > 0 } } values], Predicate: null })
@@ -59,11 +61,12 @@ internal static class OpenEdgePrimitiveSetCount
             || independent.Projection is not [{ Expression: ColumnExpression key }]
             || key.TableAlias != values.Alias || key.Type != typeof(int) || key.TypeMapping?.Converter != null
             || ReadValues(values, key, visitor) is not { } items
-            || OpenEdgePrimitiveCollection.FirstOccurrence(document, ordinal, sql) is not { } first)
+            || OpenEdgePrimitiveCollection.FirstOccurrence(document, ordinal, sql, array.Offset as SqlConstantExpression) is not { } first)
         {
             return null;
         }
 
+        predicate = OpenEdgePrimitiveSetPage.Restrict(array, ordinal, predicate, sql);
         SqlExpression? valuesFilter = null;
         if (query.Predicate != null)
         {

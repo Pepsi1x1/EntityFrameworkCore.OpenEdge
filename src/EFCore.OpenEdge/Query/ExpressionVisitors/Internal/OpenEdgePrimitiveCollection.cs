@@ -337,7 +337,7 @@ internal static class OpenEdgePrimitiveCollection
     }
 
     internal static SqlExpression? FirstOccurrence(ColumnExpression document, ColumnExpression ordinal,
-        ISqlExpressionFactory sql)
+        ISqlExpressionFactory sql, SqlConstantExpression? offset = null)
     {
         if (document.TypeMapping is not { } mapping || !IsBoundedArray(document) || !IsScalarArray(mapping))
         {
@@ -353,6 +353,19 @@ internal static class OpenEdgePrimitiveCollection
         // OpenEdge can evaluate this expression before testing the array bound.
         SqlExpression size = sql.Function("GREATEST", [sql.Constant(0), span], true, [false, true], typeof(int));
         SqlExpression token = sql.Function("SUBSTRING", [list, start, size], true, [true, true, true], typeof(string));
+        if (offset is { Value: int and > 0 })
+        {
+            // A duplicate that appeared only before Skip is new within the
+            // page. Search from the first retained delimiter instead.
+            SqlExpression bounded = Bound(offset, index: false, sql);
+            SqlExpression boundary = Delimiter(list, bounded, 1, sql);
+            SqlExpression one = sql.Constant(1);
+            SqlExpression begin = sql.Function("GREATEST", [one, boundary], true, [false, true], typeof(int));
+            list = sql.Function("SUBSTRING", [list, begin], true, [true, true], typeof(string));
+            SqlExpression relative = sql.Subtract(start, begin);
+            start = sql.Add(relative, one);
+        }
+
         SqlExpression first = sql.Function("LOCATE", [token, list], true, [true, true], typeof(int));
         return sql.Equal(first, start);
     }

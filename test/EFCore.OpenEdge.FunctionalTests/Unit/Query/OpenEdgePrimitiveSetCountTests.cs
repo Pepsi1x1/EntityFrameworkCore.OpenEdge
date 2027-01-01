@@ -1,7 +1,10 @@
 #nullable enable
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
 using Xunit;
 
 namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
@@ -138,6 +141,53 @@ public sealed class OpenEdgePrimitiveSetCountTests
         Assert.Contains("EF_JSON_TOKEN", sql);
         Assert.DoesNotContain("INNER JOIN", sql);
         Assert.DoesNotContain("DISTINCT", sql);
+    }
+
+    /// <summary>After Skip the first matching occurrence may have appeared earlier in the document.</summary>
+    [Fact]
+    public void SearchesForDuplicatesOnlyWithinTheArrayPage()
+    {
+        using SetContext context = new SetContext();
+        int[] values = [10, 111];
+        string sql = context.Set<Sample>()
+            .Where(row => row.Readings.Skip(1).Take(3).Union(values).Count() == 3).ToQueryString();
+
+        Assert.Contains("\"_ord\" >= 1", sql);
+        Assert.Contains("\"_ord\" < 4", sql);
+        Assert.Contains("GREATEST(1, INSTR(", sql);
+        Assert.Contains(" NOT IN (10, 111)", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("FETCH NEXT", sql);
+    }
+
+    /// <summary>Compiled queries expand parameter values later than ordinary LINQ queries.</summary>
+    [Fact]
+    public void AppliesSkipToTheExpandedValuesInACompiledQuery()
+    {
+        using SetContext context = new SetContext();
+        Func<SetContext, int[], IEnumerable<Sample>> query = EF.CompileQuery(
+            (SetContext db, int[] values) => db.Set<Sample>()
+                .Where(row => values.Skip(1).Union(row.Readings).Count() == 3));
+
+        IEnumerable<Sample> rows = query(context, [10, 111, 222]);
+        IQueryingEnumerable translated = Assert.IsAssignableFrom<IQueryingEnumerable>(rows);
+        string sql = translated.ToQueryString();
+        Assert.Contains(" NOT IN (111, 222)", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.Contains("GROUP BY", sql);
+    }
+
+    /// <summary>A page after a filter cannot use raw document positions.</summary>
+    [Fact]
+    public void PreservesTheFilterBeforeTakingAnArrayPage()
+    {
+        using SetContext context = new SetContext();
+        string sql = context.Set<Sample>()
+            .Where(row => row.Readings.Where(value => value > 4).Skip(1).Union(new[] { 5 }).Count() == 2).ToQueryString();
+
+        Assert.Contains(" > 4", sql);
+        Assert.Contains("OFFSET 1", sql);
+        Assert.DoesNotContain("LOCATE(", sql);
     }
 
     private sealed class SetContext : DbContext
