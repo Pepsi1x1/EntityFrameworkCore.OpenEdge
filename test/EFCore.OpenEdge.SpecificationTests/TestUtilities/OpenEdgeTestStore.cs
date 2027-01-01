@@ -80,7 +80,17 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
                 if (createTables)
                 {
                     IRelationalDatabaseCreator creator = context.GetService<IRelationalDatabaseCreator>();
-                    await creator.CreateTablesAsync();
+                    CoreOptionsExtension? options = context.GetService<IDbContextOptions>().FindExtension<CoreOptionsExtension>();
+                    if (options?.AsyncSeeder != null || options?.Seeder != null)
+                    {
+                        // Use EF's seeding lifecycle after the schema reset. CreateTables alone
+                        // only applies migrations data and never invokes UseAsyncSeeding.
+                        await creator.EnsureCreatedAsync();
+                    }
+                    else
+                    {
+                        await creator.CreateTablesAsync();
+                    }
                 }
             }
             finally
