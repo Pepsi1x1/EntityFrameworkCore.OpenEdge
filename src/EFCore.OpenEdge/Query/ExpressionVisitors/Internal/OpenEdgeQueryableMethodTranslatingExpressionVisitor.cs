@@ -83,6 +83,23 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
         return base.TranslateContains(source, item);
     }
 
+    protected override ShapedQueryExpression? TranslateParameterQueryRoot(ParameterQueryRootExpression root)
+    {
+        ShapedQueryExpression? translated = base.TranslateParameterQueryRoot(root);
+        if (translated != null)
+        {
+            return translated;
+        }
+
+        // ODBC cannot bind a table as one parameter. Keep the collection
+        // parameterized through EF's per-element expansion and null handling.
+        QueryParameterExpression parameter = root.QueryParameterExpression;
+        QueryParameterExpression elements = new QueryParameterExpression(
+            parameter.Name, parameter.Type, Microsoft.EntityFrameworkCore.ParameterTranslationMode.MultipleParameters);
+        ParameterQueryRootExpression expanded = new ParameterQueryRootExpression(root.ElementType, elements);
+        return base.TranslateParameterQueryRoot(expanded);
+    }
+
     protected override ShapedQueryExpression? TranslatePrimitiveCollection(
         SqlExpression sqlExpression, IProperty? property, string tableAlias)
     {
