@@ -202,6 +202,27 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
         {
+            if (sqlFunctionExpression is { IsBuiltIn: true, Name: "LENGTH" or "LOCATE", Arguments: { } arguments })
+            {
+                // A null search parameter becomes an untyped NULL during EF's nullability pass.
+                // OpenEdge needs a concrete character type to resolve the function overload.
+                SqlExpression[]? typed = null;
+                for (int i = 0; i < arguments.Count; i++)
+                {
+                    if (arguments[i] is SqlConstantExpression { Value: null, TypeMapping: { } mapping } argument
+                        && argument.Type == typeof(string))
+                    {
+                        typed ??= [.. arguments];
+                        typed[i] = new SqlUnaryExpression(ExpressionType.Convert, argument, typeof(string), mapping);
+                    }
+                }
+
+                if (typed != null)
+                {
+                    sqlFunctionExpression = sqlFunctionExpression.Update(null, typed);
+                }
+            }
+
             // EF supplies an Int32 zero for SUM's fallback even when SUM returns long.
             // OpenEdge infers the width of COALESCE from its last argument, so casting
             // the finished COALESCE would overflow before the cast can run.
