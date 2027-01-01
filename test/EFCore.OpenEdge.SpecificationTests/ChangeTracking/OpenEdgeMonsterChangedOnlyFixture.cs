@@ -9,4 +9,20 @@ public sealed class OpenEdgeMonsterChangedOnlyFixture
     : MonsterFixupTestBase<OpenEdgeMonsterChangedOnlyFixture>.MonsterFixupChangedOnlyFixtureBase
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    protected override object? GetAdditionalModelCacheKey(DbContext context)
+        => OpenEdgeTestSchema.GetModelCacheKey(context);
+
+    /// <inheritdoc />
+    protected override void OnModelCreating<TMessage, TProduct, TProductPhoto, TProductReview, TComputerDetail, TDimensions>(
+        ModelBuilder builder)
+    {
+        base.OnModelCreating<TMessage, TProduct, TProductPhoto, TProductReview, TComputerDetail, TDimensions>(builder);
+
+        // Generate only the numeric component of each composite key through the store's sequence convention.
+        builder.Entity<TMessage>().Property(message => message.MessageId).ValueGeneratedOnAdd();
+        builder.Entity<TProductPhoto>().Property(photo => photo.PhotoId).ValueGeneratedOnAdd();
+        builder.Entity<TProductReview>().Property(review => review.ReviewId).ValueGeneratedOnAdd();
+    }
 }

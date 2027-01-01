@@ -5,7 +5,9 @@ using System.Data.Odbc;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
@@ -16,6 +18,14 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
         private readonly HashSet<string> sequences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         internal string Name { get; } = name;
+
+        // Nonshared stores use distinct owners even when a fixture replaces EF's model cache key.
+        internal static string? GetModelCacheKey(DbContext context)
+        {
+            IDbContextOptions options = context.GetService<IDbContextOptions>();
+            CoreOptionsExtension? core = options.FindExtension<CoreOptionsExtension>();
+            return core?.Interceptors?.OfType<OpenEdgeTestSchema>().SingleOrDefault()?.Name;
+        }
 
         internal void TrackSequences(IEnumerable<ISequence> modelSequences)
         {
