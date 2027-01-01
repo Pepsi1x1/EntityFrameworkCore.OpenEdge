@@ -8,16 +8,36 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
     internal static class OpenEdgeTestDatabase
     {
         private const string SETTING = "OPENEDGE_SPEC_CONNECTION_STRING";
+        private const string SECONDARY_SETTING = "OPENEDGE_SPEC_SECONDARY_CONNECTION_STRING";
 
         internal static string GetConnectionString()
+            => GetConnectionString(SETTING);
+
+        internal static string GetSecondaryConnectionString(string primary)
         {
-            string? connectionString = Environment.GetEnvironmentVariable(SETTING);
-            if (string.IsNullOrWhiteSpace(connectionString))
+            string secondary = GetConnectionString(SECONDARY_SETTING);
+            OdbcConnectionStringBuilder first = new OdbcConnectionStringBuilder(primary);
+            OdbcConnectionStringBuilder second = new OdbcConnectionStringBuilder(secondary);
+            if (string.Equals(GetOption(first, "Database"), GetOption(second, "Database"), StringComparison.OrdinalIgnoreCase)
+                || int.Parse(GetOption(first, "Port"), CultureInfo.InvariantCulture)
+                    == int.Parse(GetOption(second, "Port"), CultureInfo.InvariantCulture))
             {
-                throw new InvalidOperationException($"Set {SETTING} to a disposable local OpenEdge specification database.");
+                throw new InvalidOperationException(
+                    $"{SECONDARY_SETTING} must address a separate disposable OpenEdge catalog on a different local broker port.");
             }
 
-            Validate(connectionString);
+            return secondary;
+        }
+
+        private static string GetConnectionString(string setting)
+        {
+            string? connectionString = Environment.GetEnvironmentVariable(setting);
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                throw new InvalidOperationException($"Set {setting} to a disposable local OpenEdge specification database.");
+            }
+
+            Validate(connectionString, setting);
             return connectionString;
         }
 
@@ -30,7 +50,7 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
             }
         }
 
-        private static string Validate(string connectionString)
+        private static string Validate(string connectionString, string setting = SETTING)
         {
             OdbcConnectionStringBuilder options = new OdbcConnectionStringBuilder(connectionString);
             string database = GetOption(options, "Database");
@@ -45,7 +65,7 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
                 || !database.StartsWith("efspec", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
-                    $"{SETTING} must specify a local OpenEdge driver, 127.0.0.1, a valid TCP port and a database beginning with efspec.");
+                    $"{setting} must specify a local OpenEdge driver, 127.0.0.1, a valid TCP port and a database beginning with efspec.");
             }
 
             return database;
