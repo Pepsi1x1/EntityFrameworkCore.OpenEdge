@@ -1,8 +1,10 @@
 using System.Data.Common;
 using EntityFrameworkCore.OpenEdge.Extensions;
+using EntityFrameworkCore.OpenEdge.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,13 +14,19 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
     /// <summary>Supplies OpenEdge services to relational specification tests that construct their own contexts.</summary>
     public sealed class OpenEdgeTestHelpers : RelationalTestHelpers
     {
+        private readonly bool stablePrimaryKeyNames;
+
         /// <summary>Gets the provider-specific test helpers.</summary>
         public static OpenEdgeTestHelpers Instance { get; } = new OpenEdgeTestHelpers();
 
-        private OpenEdgeTestHelpers()
+        // The migration fixture creates all its models from scratch, including those renamed later.
+        internal static OpenEdgeTestHelpers Migrations { get; } = new OpenEdgeTestHelpers(stablePrimaryKeyNames: true);
+
+        private OpenEdgeTestHelpers(bool stablePrimaryKeyNames = false)
         {
+            this.stablePrimaryKeyNames = stablePrimaryKeyNames;
             ServiceCollection services = new ServiceCollection();
-            services.AddEntityFrameworkOpenEdge();
+            this.AddProviderServices(services);
             using ServiceProvider provider = services.BuildServiceProvider();
             this.LoggingDefinitions = provider.GetRequiredService<LoggingDefinitions>();
         }
@@ -36,7 +44,15 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
 
         /// <inheritdoc />
         public override IServiceCollection AddProviderServices(IServiceCollection services)
-            => services.AddEntityFrameworkOpenEdge();
+        {
+            services.AddEntityFrameworkOpenEdge();
+            if (this.stablePrimaryKeyNames)
+            {
+                services.AddScoped<IConventionSetPlugin, OpenEdgeStablePrimaryKeyNameConvention>();
+            }
+
+            return services;
+        }
 
         /// <inheritdoc />
         public override DbContextOptionsBuilder UseProviderOptions(DbContextOptionsBuilder optionsBuilder)

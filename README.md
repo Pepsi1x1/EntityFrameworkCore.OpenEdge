@@ -360,6 +360,18 @@ Scaffolding reads `PUB."_File"` and `PUB."_Field"` to identify case-insensitive 
 
 OpenEdge protects a table's default index against removal. Review changes that drop an index or its owning constraint. Narrowing columns, other type conversions and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
 
+To rename tables without changing their primary key names, new models can opt in to a convention that uses the EF entity name. Import `EntityFrameworkCore.OpenEdge.Metadata.Conventions` and register the convention on your context.
+
+```csharp
+protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+{
+    base.ConfigureConventions(configurationBuilder);
+    configurationBuilder.Conventions.Add(_ => new OpenEdgeStablePrimaryKeyNameConvention());
+}
+```
+
+Keep the entity name stable when changing its table mapping. For an existing database, pin the current constraint names with `.HasName(...)` before enabling this convention and review the generated migration. Explicit names, shared tables, inheritance and split mappings retain their existing configuration. Changing the key itself can still require dropping a protected index. Reusing the old table name can also conflict with the original OpenEdge dump name.
+
 When an index or primary key is added to an existing conventionally sized `VARCHAR`, migrations keep the column's width. OpenEdge limits the total size of each stored index entry. Check existing data and set explicit lengths with `HasMaxLength` when designing keys, especially composite keys. See Progress's [table and index limits](https://docs.progress.com/bundle/openedge-database-management/page/Table-and-index-limits.html) for block-size restrictions.
 
 ### OpenEdge considerations

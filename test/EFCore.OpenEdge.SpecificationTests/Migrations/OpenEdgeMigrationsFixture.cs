@@ -17,7 +17,7 @@ public sealed class OpenEdgeMigrationsFixture : MigrationsTestBase<OpenEdgeMigra
     private readonly OpenEdgeMigrationSequences sequences = new OpenEdgeMigrationSequences();
 
     /// <inheritdoc />
-    public override RelationalTestHelpers TestHelpers => OpenEdgeTestHelpers.Instance;
+    public override RelationalTestHelpers TestHelpers => OpenEdgeTestHelpers.Migrations;
 
     protected override string StoreName => nameof(OpenEdgeMigrationsFixture);
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
