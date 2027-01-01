@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.TestUtilities;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
 {
@@ -76,6 +77,8 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
             {
                 IModel model = context.GetService<IDesignTimeModel>().Model;
                 this.schema.TrackSequences(model.GetSequences());
+                IOpenEdgeStoreCleanup? cleanup = context.GetInfrastructure().GetService<IOpenEdgeStoreCleanup>();
+                cleanup?.Reset((OdbcConnection)base.Connection, this.schema.Name);
                 this.schema.Reset((OdbcConnection)base.Connection);
                 if (createTables)
                 {
