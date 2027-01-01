@@ -220,6 +220,8 @@ Migrations can create and drop tables, indexes and sequences, adjust sequences, 
 
 OpenEdge protects a table's default index against removal. Review changes that drop an index or its owning constraint. Narrowing columns, other type conversions and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
 
+When an index or primary key is added to an existing conventionally sized `VARCHAR`, migrations keep the column's width. OpenEdge limits the total size of each stored index entry. Check existing data and set explicit lengths with `HasMaxLength` when designing keys, especially composite keys. See Progress's [table and index limits](https://docs.progress.com/bundle/openedge-database-management/page/Table-and-index-limits.html) for block-size restrictions.
+
 ### OpenEdge considerations
 
 * OpenEdge schemas are owners. `EnsureSchema` does not provision a database user. Creating and deleting physical databases is outside the provider.

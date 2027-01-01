@@ -107,6 +107,19 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.Throws<ArgumentOutOfRangeException>(() => generator.Generate([sequence]));
         }
 
+        /// <summary>An explicit unbounded length uses the largest OpenEdge character object.</summary>
+        [Fact]
+        public void UnboundedStringUsesMaximumClobWidth()
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.AddColumn<string>("Notes", "Items", schema: "PUB", maxLength: -1, nullable: true);
+
+            MigrationCommand command = Assert.Single(generator.Generate(migration.Operations));
+            Assert.Equal("ALTER TABLE \"PUB\".\"Items\" ADD \"Notes\" clob(1073741823)" + Environment.NewLine, command.CommandText);
+        }
+
         private static MigrationContext CreateContext()
         {
             DbContextOptions<MigrationContext> options = new DbContextOptionsBuilder<MigrationContext>()

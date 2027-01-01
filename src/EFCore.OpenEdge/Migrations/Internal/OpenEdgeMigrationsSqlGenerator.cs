@@ -227,7 +227,8 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 throw new NotSupportedException("Changing an OpenEdge computed column or collation requires an explicit data migration.");
             }
 
-            if (!string.Equals(currentType, oldType, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(currentType, oldType, StringComparison.OrdinalIgnoreCase)
+                && !this.IsImplicitIndexWidth(operation, model, oldType, currentType))
             {
                 RelationalTypeMapping oldMapping = base.Dependencies.TypeMappingSource.FindMapping(oldType);
                 RelationalTypeMapping newMapping = base.Dependencies.TypeMappingSource.FindMapping(currentType);
@@ -277,6 +278,35 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             {
                 this.SetDescription(operation.Table, operation.Schema, operation.Name, operation.Comment, builder);
             }
+        }
+
+        private bool IsImplicitIndexWidth(AlterColumnOperation operation, IModel model, string oldType, string newType)
+        {
+            // EF gives new string keys a shorter default width. OpenEdge indexes
+            // the actual value, so adding an index can retain a wider column
+            // without truncating existing data or changing nullability rules.
+            if (model == null || operation.ClrType != typeof(string) || operation.OldColumn.ClrType != typeof(string)
+                || operation.MaxLength != null || operation.OldColumn.MaxLength != null)
+            {
+                return false;
+            }
+
+            IRelationalTypeMappingSource mappings = base.Dependencies.TypeMappingSource;
+            string conventional = mappings.GetMapping(typeof(string)).StoreType;
+            string indexed = mappings.FindMapping(typeof(string), storeTypeName: null, keyOrIndex: true)?.StoreType;
+            if (!string.Equals(oldType, conventional, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(newType, indexed, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            ITable table = model.GetRelationalModel().FindTable(operation.Table, operation.Schema);
+            IColumn column = table?.FindColumn(operation.Name);
+            return column != null && column.PropertyMappings.Any()
+                && column.PropertyMappings.All(mapping => mapping.Property.GetMaxLength() == null
+                    && mapping.Property.FindAnnotation(RelationalAnnotationNames.ColumnType) == null)
+                && (table.Indexes.Any(index => index.Columns.Contains(column))
+                    || table.UniqueConstraints.Any(constraint => constraint.Columns.Contains(column)));
         }
 
         protected override void ColumnDefinition(

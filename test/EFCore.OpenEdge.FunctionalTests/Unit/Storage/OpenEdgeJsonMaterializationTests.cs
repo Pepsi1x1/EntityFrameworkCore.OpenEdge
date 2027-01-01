@@ -13,6 +13,22 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
     /// <summary>Checks the JSON read expression used by both dynamic and precompiled queries.</summary>
     public sealed class OpenEdgeJsonMaterializationTests
     {
+        /// <summary>Existing full-width VARCHAR columns can be mapped to JSON in place.</summary>
+        [Fact]
+        public void FullWidthJsonRetainsStringColumnType()
+        {
+            DbContextOptions options = new DbContextOptionsBuilder().UseOpenEdge("DSN=Offline").Options;
+            using DbContext context = new DbContext(options);
+            IRelationalTypeMappingSource mappings = context.GetService<IRelationalTypeMappingSource>();
+            string type = mappings.GetMapping(typeof(string)).StoreType;
+            RelationalTypeMapping json = mappings.FindMapping(typeof(JsonTypePlaceholder), storeTypeName: type);
+
+            Assert.IsType<OpenEdgeJsonTypeMapping>(json);
+            Assert.Equal("VARCHAR(31995)", type);
+            Assert.Equal(type, json.StoreType);
+            Assert.Equal(31995, json.Size);
+        }
+
         /// <summary>Precompiled application code must be able to call the materializer directly.</summary>
         [Fact]
         public void GeneratedReaderUsesPublicMethodAndReturnsUtf8()

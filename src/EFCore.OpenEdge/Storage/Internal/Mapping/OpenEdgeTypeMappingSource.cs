@@ -187,10 +187,12 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             // Base type name (e.g., "varchar")
             var storeTypeNameBase = mappingInfo.StoreTypeNameBase;
 
+            // Storage accepts the full VARCHAR range. JSON lookup functions
+            // enforce their smaller argument limit during query translation.
             if (clrType == typeof(JsonTypePlaceholder)
                 && (storeTypeName == null || string.Equals(storeTypeNameBase, "clob", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(storeTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase)
-                    && mappingInfo.Size is > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH))
+                    && mappingInfo.Size is > 0 and <= VARCHAR_MAX_SIZE))
             {
                 return this._json;
             }
@@ -293,6 +295,13 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 // Special handling for string types with size/length specifications
                 if (clrType == typeof(string))
                 {
+                    // EF uses -1 for an explicitly unbounded property. Request
+                    // the largest CLOB so its width survives scaffolding.
+                    if (mappingInfo.Size == -1)
+                    {
+                        return new StringTypeMapping($"clob({LOB_MAX_SIZE})", DbType.AnsiString, false);
+                    }
+
                     var isAnsi = mappingInfo.IsUnicode == false;
                     var isFixedLength = mappingInfo.IsFixedLength == true;
                     var baseName = (isFixedLength ? "CHAR" : "VARCHAR");
