@@ -108,6 +108,122 @@ public sealed class OpenEdgeBoundedPrimitiveCollectionTests
         Assert.DoesNotContain("FETCH FIRST", sql);
     }
 
+    /// <summary>Consecutive ordinal ranges can be sliced directly in the join predicate.</summary>
+    [Fact]
+    public void ProjectsAnArrayPageInOriginalOrder()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Optional.Skip(2).Take(3).ToList()).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("\"_ord\" >= 2", sql);
+        Assert.Contains(" < 3", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("FETCH FIRST", sql);
+    }
+
+    /// <summary>An empty projection must leave its owner intact and produce no child identifiers.</summary>
+    [Fact]
+    public void ProjectsAnEmptyArrayAlongsideNullElements()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id).Select(entry => new
+        {
+            Empty = entry.Optional.Where(value => false).ToList(),
+            Nulls = entry.Optional.Where(value => value == null).ToList()
+        }).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains(" IS NULL", sql);
+        Assert.Contains(" IS NOT NULL", sql);
+        Assert.DoesNotContain(" ON 0 = 1", sql);
+        Assert.Contains("CAST(NULL", sql);
+        Assert.DoesNotContain("CAST(NULL", sql[sql.LastIndexOf("ORDER BY", StringComparison.Ordinal)..]);
+        Assert.DoesNotContain("APPLY", sql);
+    }
+
+    /// <summary>A unique position must not make duplicate values distinct in the projected collection.</summary>
+    [Fact]
+    public void ProjectsTheFirstPositionOfEachDistinctValue()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Readings.Distinct().ToList()).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("LOCATE(", sql);
+        Assert.Contains("INSTR(", sql);
+        Assert.Contains("'-0', '0'", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+        Assert.DoesNotContain("APPLY", sql);
+    }
+
+    /// <summary>Null is a value for Distinct and contributes at most one to the count.</summary>
+    [Fact]
+    public void CountsDistinctNullableValues()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Optional.Distinct().Count() == 3).ToQueryString();
+
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains("LOCATE(", sql);
+        Assert.Contains("INSTR(", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+    }
+
+    /// <summary>Filtering can change the first occurrence of a token and requires ordinary SQL DISTINCT.</summary>
+    [Fact]
+    public void AvoidsFirstOccurrenceWhenPredicatesPrecedeDistinct()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>()
+            .Where(entry => entry.Readings.Where(value => value > 3).Distinct().Count() == 2).ToQueryString();
+
+        Assert.Contains("SELECT DISTINCT", sql);
+        Assert.DoesNotContain("LOCATE(", sql);
+    }
+
+    /// <summary>EF limits nested Single queries to one row and supplies the default for an absent element.</summary>
+    [Fact]
+    public void UsesTheFirstTokenWhenEfLimitsTheResultToOne()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Readings.SingleOrDefault() == 1).ToQueryString();
+
+        Assert.Contains("\"Readings\", '/0'", sql);
+        Assert.Contains("COALESCE(", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>Filtering can move the requested element away from its original ordinal.</summary>
+    [Fact]
+    public void FindsAnElementByItsFilteredPosition()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>()
+            .Where(entry => entry.Readings.Where(number => number > 1).ElementAt(0) == 11).ToQueryString();
+
+        Assert.Contains("SELECT \"v\".\"_ord\"", sql);
+        Assert.Contains(" > 1", sql);
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("EF_JSON_TOKEN", sql);
+    }
+
+    /// <summary>A value ordering must select the position of the requested value.</summary>
+    [Fact]
+    public void FindsAnElementByItsOrderedPosition()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>()
+            .Where(entry => entry.Readings.OrderByDescending(number => number).ElementAt(0) == 111).ToQueryString();
+
+        Assert.Contains("SELECT \"v\".\"_ord\"", sql);
+        Assert.Contains(" DESC", sql);
+        Assert.Contains("EF_JSON_TOKEN", sql);
+    }
+
     private static ArrayContext CreateContext()
     {
         DbContextOptions<ArrayContext> options = new DbContextOptionsBuilder<ArrayContext>().UseOpenEdge("DSN=Offline").Options;
@@ -123,6 +239,7 @@ public sealed class OpenEdgeBoundedPrimitiveCollectionTests
             {
                 entity.ToTable("Entries", "App");
                 entity.PrimitiveCollection(entry => entry.Readings).HasMaxLength(4096);
+                entity.PrimitiveCollection(entry => entry.Optional).HasMaxLength(4096);
                 entity.PrimitiveCollection(entry => entry.Names).HasMaxLength(4096);
                 entity.PrimitiveCollection(entry => entry.Times).HasMaxLength(4096);
             });
@@ -133,6 +250,7 @@ public sealed class OpenEdgeBoundedPrimitiveCollectionTests
     {
         public int Id { get; set; }
         public int[] Readings { get; set; } = [];
+        public int?[] Optional { get; set; } = [];
         public string?[] Names { get; set; } = [];
         public DateTime[] Times { get; set; } = [];
     }

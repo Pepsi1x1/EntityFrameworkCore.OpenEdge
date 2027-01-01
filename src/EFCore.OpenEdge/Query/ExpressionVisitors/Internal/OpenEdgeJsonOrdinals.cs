@@ -25,11 +25,12 @@ internal static class OpenEdgeJsonOrdinals
                 {
                     Table: SelectExpression
                     {
-                        Alias: { } alias, Tables: [FromSqlExpression positions], Predicate: { } predicate,
-                        Limit: null, Offset: null, GroupBy.Count: 0, Having: null, IsDistinct: false, Orderings.Count: 0
+                        Alias: { } alias, Tables: [FromSqlExpression positions], Predicate: { } condition,
+                        GroupBy.Count: 0, Having: null, IsDistinct: false
                     } collection
                 } || positions.FindAnnotation(POSITION)?.Value is not string name
-                || collection.Projection.Any(item => !IsScalar(item.Expression)))
+                || collection.Projection.Any(item => !IsScalar(item.Expression))
+                || PagePredicate(collection, condition, positions.Alias, name, sql) is not { } predicate)
             {
                 continue;
             }
@@ -38,20 +39,26 @@ internal static class OpenEdgeJsonOrdinals
             // and the projected values refer to the owner of the document.
             bool optional = select.Tables[index] is OuterApplyExpression;
             SqlExpression? present = null;
-            if (optional && FindPosition(predicate, positions.Alias, name) is { } ordinal)
+            bool empty = optional && IsEmpty(predicate);
+            if (optional && !empty)
             {
-                present = sql.IsNotNull(ordinal.MakeNullable());
-            }
-            else if (optional)
-            {
-                continue;
+                SqlExpression zero = sql.ApplyDefaultTypeMapping(sql.Constant(0));
+                ColumnExpression marker = new ColumnExpression(name, positions.Alias, typeof(int), zero.TypeMapping, nullable: true);
+                present = sql.IsNotNull(marker);
             }
 
             Dictionary<string, SqlExpression> lifted = new Dictionary<string, SqlExpression>(StringComparer.OrdinalIgnoreCase);
             foreach (ProjectionExpression projection in collection.Projection)
             {
                 SqlExpression value = projection.Expression;
-                if (present != null)
+                if (empty)
+                {
+                    // A left join to an empty source contributes one NULL per
+                    // projected column. OpenEdge rejects an uncorrelated ON 0 = 1.
+                    SqlExpression missing = sql.Constant(null, value.Type, value.TypeMapping);
+                    value = sql.Convert(missing, value.Type, value.TypeMapping);
+                }
+                else if (present != null)
                 {
                     value = sql.Case([new CaseWhenClause(present, value)], null);
                 }
@@ -59,27 +66,88 @@ internal static class OpenEdgeJsonOrdinals
                 lifted.Add(projection.Alias, value);
             }
 
-            TableExpressionBase[] tables = [.. select.Tables];
-            tables[index] = optional
-                ? new LeftJoinExpression(positions, predicate)
-                : new InnerJoinExpression(positions, predicate);
+            TableExpressionBase[] tables;
+            if (empty)
+            {
+                tables = [.. select.Tables.Where((_, position) => position != index)];
+                index--;
+            }
+            else
+            {
+                tables = [.. select.Tables];
+                tables[index] = optional
+                    ? new LeftJoinExpression(positions, predicate)
+                    : new InnerJoinExpression(positions, predicate);
+            }
+
+            // Every column from the eliminated join is constant NULL. Ordering
+            // by its literal replacement is redundant and invalid on OpenEdge.
+            IReadOnlyList<OrderingExpression> orderings = empty
+                ? [.. select.Orderings.Where(order => order.Expression is not ColumnExpression key || key.TableAlias != alias)]
+                : select.Orderings;
             SelectExpression result = select.Update(tables, select.Predicate, select.GroupBy, select.Having,
-                select.Projection, select.Orderings, select.Offset, select.Limit);
+                select.Projection, orderings, select.Offset, select.Limit);
             select = new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(result);
         }
 
         return select;
     }
 
-    private static ColumnExpression? FindPosition(SqlExpression predicate, string alias, string name)
-        => predicate switch
+    private static SqlExpression? PagePredicate(SelectExpression collection, SqlExpression predicate,
+        string alias, string name, ISqlExpressionFactory sql)
+    {
+        if (collection is { Limit: null, Offset: null, Orderings.Count: 0 })
         {
-            SqlBinaryExpression { OperatorType: ExpressionType.LessThan, Left: ColumnExpression column }
-                when column.TableAlias == alias && column.Name == name => column,
-            SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } conjunction
-                => FindPosition(conjunction.Left, alias, name) ?? FindPosition(conjunction.Right, alias, name),
-            _ => null
-        };
+            return predicate;
+        }
+
+        // After filtering or an explicit reorder the ordinal is no longer
+        // the position within the requested page.
+        if (collection.Orderings is not [{ IsAscending: true, Expression: ColumnExpression ordinal }]
+            || ordinal.TableAlias != alias || ordinal.Name != name
+            || predicate is not SqlBinaryExpression
+                { OperatorType: ExpressionType.LessThan, Left: ColumnExpression start } range
+            || !ordinal.Equals(start)
+            || collection.Offset is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression)
+            || collection.Limit is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression))
+        {
+            return null;
+        }
+
+        SqlExpression? page = null;
+        SqlExpression relative = ordinal;
+        SqlExpression zero = sql.Constant(0, ordinal.TypeMapping);
+        if (collection.Offset is { } skip)
+        {
+            page = sql.GreaterThanOrEqual(ordinal, skip);
+            if (collection.Limit != null)
+            {
+                // Subtract the nonnegative offset to avoid overflowing Skip + Take.
+                SqlExpression offset = sql.Function("GREATEST", [zero, skip], false, [false, false], typeof(int), ordinal.TypeMapping);
+                relative = sql.Subtract(ordinal, offset);
+            }
+        }
+
+        if (collection.Limit is { } take)
+        {
+            SqlExpression within = sql.LessThan(relative, take);
+            page = page == null ? within : sql.AndAlso(page, within);
+        }
+
+        // OpenEdge can discard a right-only range term in an outer join.
+        // Make the page part of the correlated array length comparison.
+        return page == null ? predicate
+            : sql.LessThan(ordinal, sql.Case([new CaseWhenClause(page, range.Right)], zero));
+    }
+
+    private static bool IsEmpty(SqlExpression predicate)
+        => predicate is SqlConstantExpression { Value: false }
+            or SqlBinaryExpression
+            {
+                OperatorType: ExpressionType.Equal,
+                Left: SqlConstantExpression { Value: false or 0 },
+                Right: SqlConstantExpression { Value: true or 1 }
+            };
 
     private static bool IsScalar(SqlExpression expression)
         => expression switch

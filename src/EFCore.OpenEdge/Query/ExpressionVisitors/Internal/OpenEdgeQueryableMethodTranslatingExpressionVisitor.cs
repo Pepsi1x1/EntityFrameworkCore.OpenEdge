@@ -40,6 +40,11 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
         return translated;
     }
 
+    protected override ShapedQueryExpression TranslateDistinct(ShapedQueryExpression source)
+        => OpenEdgePrimitiveDistinct.TryApply(source, base.RelationalDependencies.SqlExpressionFactory)
+            ? source
+            : base.TranslateDistinct(source);
+
     protected override bool IsNaturallyOrdered(SelectExpression selectExpression)
     {
         // The ordinal added by EF carries the original array order. Any other

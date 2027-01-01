@@ -336,6 +336,27 @@ internal static class OpenEdgePrimitiveCollection
         return element == typeof(bool) || element == typeof(bool?) ? sql.Convert(value, typeof(bool)) : value;
     }
 
+    internal static SqlExpression? FirstOccurrence(ColumnExpression document, ColumnExpression ordinal,
+        ISqlExpressionFactory sql)
+    {
+        if (document.TypeMapping is not { } mapping || !IsBoundedArray(document) || !IsScalarArray(mapping))
+        {
+            return null;
+        }
+
+        // Search for a complete token, including both surrounding commas. This
+        // treats repeated JSON nulls as equal and distinguishes 1 from 11.
+        SqlExpression list = Replace(Delimit(document, sql), "-0", "0", sql);
+        SqlExpression start = Delimiter(list, ordinal, 1, sql);
+        SqlExpression end = Delimiter(list, ordinal, 2, sql);
+        SqlExpression span = sql.Add(sql.Subtract(end, start), sql.Constant(1));
+        // OpenEdge can evaluate this expression before testing the array bound.
+        SqlExpression size = sql.Function("GREATEST", [sql.Constant(0), span], true, [false, true], typeof(int));
+        SqlExpression token = sql.Function("SUBSTRING", [list, start, size], true, [true, true, true], typeof(string));
+        SqlExpression first = sql.Function("LOCATE", [token, list], true, [true, true], typeof(int));
+        return sql.Equal(first, start);
+    }
+
     private static SqlExpression? Contains(SqlExpression values, SqlExpression item, ISqlExpressionFactory sql)
     {
         SqlExpression? needle = Token(item, sql);

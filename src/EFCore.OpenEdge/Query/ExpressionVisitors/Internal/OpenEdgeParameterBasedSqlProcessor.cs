@@ -138,6 +138,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return this.Visit(count);
                 }
 
+                if (node is ScalarSubqueryExpression queryElement
+                    && OpenEdgeJsonArrayElement.Translate(queryElement, sql) is { } element)
+                {
+                    return this.Visit(element);
+                }
+
                 Expression visited = base.VisitExtension(node);
                 if (isWrite && visited is UpdateExpression or ExistsExpression)
                 {
