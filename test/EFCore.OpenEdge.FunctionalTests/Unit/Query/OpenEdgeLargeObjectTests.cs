@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -18,7 +19,13 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             using DocumentContext context = new DocumentContext();
             IEntityType type = context.Model.FindEntityType(typeof(Document))!;
             Assert.Equal("varbinary(31995)", type.FindProperty(nameof(Document.Version))!.GetColumnType());
+            Assert.Null(type.FindProperty(nameof(Document.Version))!.GetMaxLength());
             Assert.Equal("varbinary(12)", type.FindProperty(nameof(Document.Stamp))!.GetColumnType());
+            Assert.Equal(12, type.FindProperty(nameof(Document.Stamp))!.GetMaxLength());
+            IProperty timestamp = type.FindProperty(nameof(Document.Timestamp))!;
+            Assert.True(timestamp.IsConcurrencyToken);
+            Assert.Null(timestamp.GetMaxLength());
+            Assert.Equal("varbinary(31995)", timestamp.GetColumnType());
             Assert.Equal("blob(1073741823)", type.FindProperty(nameof(Document.Contents))!.GetColumnType());
 
             byte[] version = [1, 2];
@@ -60,6 +67,10 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             public int Id { get; set; }
             public byte[] Version { get; set; } = [];
             public byte[] Stamp { get; set; } = [];
+            [MaxLength]
+            [Timestamp]
+            public byte[] Timestamp { get; set; } = [];
+
             public byte[]? Contents { get; set; }
             public string? Text { get; set; }
         }

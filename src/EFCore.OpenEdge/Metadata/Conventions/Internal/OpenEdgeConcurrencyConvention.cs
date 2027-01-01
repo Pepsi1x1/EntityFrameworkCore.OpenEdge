@@ -20,7 +20,9 @@ namespace EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal
                         && property.GetMaxLength() == null && property.GetColumnTypeConfigurationSource() == null
                         && !property.IsKey() && !property.IsIndex())
                     {
-                        property.Builder.HasMaxLength(OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE);
+                        // Select comparable storage without giving an unbounded
+                        // CLR property an explicit model length.
+                        property.Builder.HasColumnType($"varbinary({OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE})");
                     }
                 }
             }
