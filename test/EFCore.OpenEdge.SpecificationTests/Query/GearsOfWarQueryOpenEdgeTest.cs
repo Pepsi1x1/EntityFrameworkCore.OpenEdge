@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using EFCore.OpenEdge.SpecificationTests.Fixtures;
 using Microsoft.EntityFrameworkCore.TestModels.GearsOfWarModel;
 using Xunit;
@@ -10,6 +11,10 @@ namespace EFCore.OpenEdge.SpecificationTests.Query;
 public sealed class GearsOfWarQueryOpenEdgeTest(OpenEdgeGearsOfWarQueryFixture fixture)
     : Microsoft.EntityFrameworkCore.Query.GearsOfWarQueryRelationalTestBase<OpenEdgeGearsOfWarQueryFixture>(fixture)
 {
+    /// <inheritdoc />
+    public override Task Client_eval_followed_by_aggregate_operation(bool async)
+        => OpenEdgeDurationAggregateAssertions.AssertAsync(base.QueryAsserter, async, AssertTranslationFailed);
+
     /// <summary>Duration components retain sign and precision when a subtraction spans several days.</summary>
     [Fact]
     public void DurationComponentsPreserveNegativeSubsecondValues()
