@@ -36,6 +36,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IRelationalCommandBuilderFactory, OpenEdgeRelationalCommandBuilderFactory>()
                 .TryAdd<IProviderConventionSetBuilder, OpenEdgeRelationalConventionSetBuilder>()
                 .TryAdd<IModelCustomizer, OpenEdgeModelCustomizer>()
+                .TryAdd<IModelValidator, OpenEdgeModelValidator>()
                 .TryAdd<IModelCacheKeyFactory, OpenEdgeModelCacheKeyFactory>()
                 .TryAdd<IUpdateSqlGenerator, OpenEdgeUpdateSqlGenerator>()
                 .TryAdd<IModificationCommandBatchFactory, OpenEdgeModificationCommandBatchFactory>()

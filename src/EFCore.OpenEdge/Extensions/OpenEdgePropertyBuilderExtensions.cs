@@ -3,13 +3,31 @@
 using System;
 using System.Numerics;
 using EntityFrameworkCore.OpenEdge.ValueGeneration;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace Microsoft.EntityFrameworkCore
 {
     /// <summary>Configures property value generation for OpenEdge.</summary>
     public static class OpenEdgePropertyBuilderExtensions
     {
+        internal static readonly Func<IProperty, ITypeBase, ValueGenerator> SharedProcedureKeyFactory =
+            new TemporaryNumberValueGeneratorFactory().Create;
+
+        /// <summary>
+        /// Uses a temporary numeric key until an insert procedure returns the permanent key.
+        /// All concrete types in a TPC hierarchy must return values from the same key allocator,
+        /// such as one OpenEdge sequence shared by every insert procedure.
+        /// </summary>
+        public static PropertyBuilder<TProperty> UseOpenEdgeSharedProcedureKey<TProperty>(
+            this PropertyBuilder<TProperty> propertyBuilder)
+            where TProperty : struct, INumber<TProperty>
+        {
+            ArgumentNullException.ThrowIfNull(propertyBuilder);
+            return propertyBuilder.ValueGeneratedOnAdd().HasValueGenerator(SharedProcedureKeyFactory);
+        }
+
         /// <summary>Uses an OpenEdge sequence for generated integer keys configured by a model convention.</summary>
         public static IConventionPropertyBuilder? UseOpenEdgeSequence(
             this IConventionPropertyBuilder propertyBuilder, string name, string schema, bool fromDataAnnotation = false)
