@@ -83,13 +83,11 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
     {
         // OpenEdge rejects a correlated token lookup in an IN subquery's SELECT
         // list. Let EF translate equality in EXISTS, retaining null compensation.
-        Type type = Nullable.GetUnderlyingType(item.Type) ?? item.Type;
         if (source.QueryExpression is SelectExpression
             {
                 Tables: [FromSqlExpression positions], Limit: null, Offset: null, GroupBy.Count: 0, Having: null
             } && positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION) != null
-            && source.ShaperExpression.Type == item.Type
-            && (type == typeof(int) || type == typeof(bool) || type == typeof(string) || type == typeof(DateTime)))
+            && source.ShaperExpression.Type == item.Type && OpenEdgePrimitiveCollection.SupportsElement(item.Type))
         {
             ParameterExpression element = Expression.Parameter(item.Type, "element");
             BinaryExpression equality = Expression.Equal(element, item);

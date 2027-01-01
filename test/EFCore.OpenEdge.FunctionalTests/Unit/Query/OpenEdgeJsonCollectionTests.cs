@@ -109,6 +109,52 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
+    /// <summary>Array existence checks keep an integer parameter bound outside the ordinal source.</summary>
+    [Fact]
+    public void ComparesTheNumberOfMatchingElements()
+    {
+        using JsonContext context = CreateContext();
+        int expected = 3;
+        string sql = context.Set<Record>().Where(record => record.Readings.Any(value => value.Amount == expected))
+            .ToQueryString();
+
+        Assert.Contains("'!EQ:0:'", sql);
+        Assert.Contains("CAST(? AS VARCHAR", sql);
+        Assert.Contains("'/Amount'", sql);
+        Assert.Contains("COALESCE(", sql);
+        Assert.Contains(" > 0", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>Missing documents count as empty and satisfy a negated existence predicate.</summary>
+    [Fact]
+    public void NegatesTheEntireExistenceTest()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>()
+            .Where(record => !record.Details.Lines.Any(line => line.Quantity >= 1)).ToQueryString();
+
+        Assert.Contains("'!GE:1:'", sql);
+        Assert.Contains("'/Lines/Quantity'", sql);
+        Assert.Contains("COALESCE(", sql);
+        Assert.Contains("NOT", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>A second condition cannot be dropped when counting the matching rows.</summary>
+    [Fact]
+    public void KeepsBothConditionsOnTheOrdinalSource()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>()
+            .Where(record => record.Readings.Any(value => value.Amount > 1 && value.Amount < 9)).ToQueryString();
+
+        Assert.Contains("EXISTS", sql);
+        Assert.Contains(" > 1", sql);
+        Assert.Contains(" < 9", sql);
+        Assert.Contains("SYSCALCTABLE", sql);
+    }
+
     /// <summary>Distinct can discard EF's automatic ordinal after filtering and projecting array elements.</summary>
     [Fact]
     public void DistinctRecognizesTheOriginalArrayOrder()

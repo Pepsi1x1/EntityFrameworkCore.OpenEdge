@@ -14,6 +14,23 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Counts JSON elements in a single scan, without correlating an ordinal relation through TPC unions.</summary>
 internal static class OpenEdgeJsonArrayCount
 {
+    internal static SqlExpression? Translate(ExistsExpression exists,
+        ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+    {
+        // Comparing the correlated element directly with an ODBC marker can
+        // leave its type unresolved. The parser can count matches in one pass.
+        if (exists.Subquery is not
+            {
+                IsDistinct: false, Projection.Count: 0, Limit: null, Offset: null,
+                Having: null, GroupBy.Count: 0, Orderings.Count: 0
+            } query || CountMatches(query, sql, mappings) is not { } count)
+        {
+            return null;
+        }
+
+        return sql.GreaterThan(count, sql.Constant(0, count.TypeMapping));
+    }
+
     internal static SqlExpression? Translate(ScalarSubqueryExpression aggregate,
         ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
     {
@@ -33,7 +50,14 @@ internal static class OpenEdgeJsonArrayCount
             return CountPage(aggregate, page, sql);
         }
 
-        if (aggregate.Subquery is not { Tables: [FromSqlExpression positions], Predicate: { } predicate }
+        SqlExpression? count = CountMatches(aggregate.Subquery, sql, mappings);
+        return count == null || aggregate.Type == count.Type ? count : sql.Convert(count, aggregate.Type, aggregate.TypeMapping);
+    }
+
+    private static SqlExpression? CountMatches(SelectExpression query,
+        ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+    {
+        if (query is not { Tables: [FromSqlExpression positions], Predicate: { } predicate }
             || positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION)?.Value is not string name)
         {
             return null;
@@ -73,8 +97,7 @@ internal static class OpenEdgeJsonArrayCount
 
         // A SQL-null document has zero elements, including when its optional
         // owner is absent and OpenEdge propagates NULL before invoking Java.
-        SqlExpression count = sql.Coalesce(result, sql.Constant(0, result.TypeMapping));
-        return aggregate.Type == count.Type ? count : sql.Convert(count, aggregate.Type, aggregate.TypeMapping);
+        return sql.Coalesce(result, sql.Constant(0, result.TypeMapping));
     }
 
     private static SqlExpression? CountPage(ScalarSubqueryExpression aggregate,

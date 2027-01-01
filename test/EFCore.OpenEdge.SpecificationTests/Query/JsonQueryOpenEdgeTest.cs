@@ -1,9 +1,12 @@
 // JSON seed data adapted from dotnet/efcore v11.0.1, JsonQuerySqliteTest.cs.
 // Copyright (c) .NET Foundation and Contributors. See EFCore-LICENSE.txt.
+using System;
 using System.Threading.Tasks;
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.TestUtilities;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace EFCore.OpenEdge.SpecificationTests.Query;
 
@@ -12,22 +15,35 @@ public sealed class JsonQueryOpenEdgeTest(OpenEdgeJsonQueryFixture fixture)
     : JsonQueryRelationalTestBase<OpenEdgeJsonQueryFixture>(fixture)
 {
     /// <inheritdoc />
-    protected override void OnModelCreating21006(ModelBuilder modelBuilder)
-    {
-        base.OnModelCreating21006(modelBuilder);
-        OpenEdgeJsonStorage.Configure(modelBuilder);
-    }
+    protected override DbContextOptionsBuilder AddNonSharedOptions(DbContextOptionsBuilder builder)
+        => OpenEdgeJsonStorage.AddLookup(base.AddNonSharedOptions(builder));
 
     /// <inheritdoc />
-    protected override void OnModelCreating30028(ModelBuilder modelBuilder)
+    protected override ContextFactory<TContext> CreateContextFactory<TContext>(
+        Action<ModelBuilder>? onModelCreating = null,
+        Action<DbContextOptionsBuilder>? onConfiguring = null,
+        Func<IServiceCollection, IServiceCollection>? addServices = null,
+        Action<ModelConfigurationBuilder>? configureConventions = null,
+        Func<string, bool>? shouldLogCategory = null,
+        Func<TestStore>? createTestStore = null,
+        bool usePooling = true,
+        bool useServiceProvider = true,
+        bool skipValidation = false)
     {
-        base.OnModelCreating30028(modelBuilder);
-        OpenEdgeJsonStorage.Configure(modelBuilder);
+        // These contexts build their own models outside the shared fixture.
+        // Apply the same bounded mapping after EF has configured each model.
+        return base.CreateContextFactory<TContext>(onModelCreating == null ? null : ConfigureModel, onConfiguring,
+            addServices, configureConventions, shouldLogCategory, createTestStore, usePooling, useServiceProvider, skipValidation);
+
+        void ConfigureModel(ModelBuilder builder)
+        {
+            onModelCreating?.Invoke(builder);
+            OpenEdgeJsonStorage.Configure(builder);
+        }
     }
 
     protected override async Task Seed21006(Context21006 context)
     {
-        await OpenEdgeJsonStorage.InstallAsync(context);
         await base.Seed21006(context);
         // missing scalar on top level
         await context.Database.ExecuteSqlAsync(
@@ -96,7 +112,6 @@ VALUES(3, '{ "NonNullableScalar" : 30 }', '[{ "NonNullableScalar" : 10001 }]')
     }
     protected override async Task Seed30028(DbContext ctx)
     {
-        await OpenEdgeJsonStorage.InstallAsync(ctx);
         // complete
         await ctx.Database.ExecuteSqlAsync(
             $$$$"""

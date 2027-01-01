@@ -132,6 +132,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
                 // At this point predicates, scalar expressions and projections have a
                 // definite SQL context, including when nested in a navigation subquery.
+                if (node is ExistsExpression existence
+                    && OpenEdgeJsonArrayCount.Translate(existence, sql, mappings) is { } any)
+                {
+                    return this.Visit(any);
+                }
+
                 if (node is ScalarSubqueryExpression aggregate
                     && OpenEdgeJsonArrayCount.Translate(aggregate, sql, mappings) is { } count)
                 {

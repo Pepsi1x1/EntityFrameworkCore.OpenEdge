@@ -1,5 +1,6 @@
 #nullable enable
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
@@ -21,6 +22,35 @@ public sealed class OpenEdgeJsonNestedArrayTests
         Assert.Contains("'#/tags~1list'", sql);
         Assert.Contains("'/tags~1list/'", sql);
         Assert.Contains(" = 'e1'", sql);
+    }
+
+    /// <summary>Nested calendar dates retain the typed SQL DATE comparison and the full path.</summary>
+    [Fact]
+    public void ComparesNestedCalendarDates()
+    {
+        using DocumentContext context = new DocumentContext();
+        string sql = context.Set<Record>()
+            .Where(record => record.Content.Days.Contains(new DateOnly(2023, 1, 1))).ToQueryString();
+
+        Assert.Contains("EXISTS", sql);
+        Assert.Contains("'#/Days'", sql);
+        Assert.Contains("'/Days/'", sql);
+        Assert.Contains(" AS date)", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("{d '2023-01-01'}", sql);
+    }
+
+    /// <summary>A direct date lookup needs no auxiliary ordinal rows.</summary>
+    [Fact]
+    public void IndexesNestedCalendarDates()
+    {
+        using DocumentContext context = new DocumentContext();
+        string sql = context.Set<Record>()
+            .Where(record => record.Content.Days[1] == new DateOnly(2024, 2, 29)).ToQueryString();
+
+        Assert.Contains("'/Days/1'", sql);
+        Assert.Contains(" AS date)", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("{d '2024-02-29'}", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
     /// <summary>Ordering and filtering both use a direct index when no scan is required.</summary>
@@ -153,6 +183,7 @@ public sealed class OpenEdgeJsonNestedArrayTests
     private sealed class Detail
     {
         public string[] Names { get; set; } = [];
+        public DateOnly[] Days { get; init; } = [];
         public int[] Numbers { get; set; } = [];
         public List<Item> Items { get; set; } = [];
     }

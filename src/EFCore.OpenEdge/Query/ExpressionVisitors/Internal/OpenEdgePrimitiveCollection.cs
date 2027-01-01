@@ -23,6 +23,13 @@ internal static class OpenEdgePrimitiveCollection
     // this bound is necessarily absent, even for the largest VARCHAR column.
     private const int PAST_END = OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE / 2;
 
+    internal static bool SupportsElement(Type element)
+    {
+        Type type = Nullable.GetUnderlyingType(element) ?? element;
+        return type == typeof(int) || type == typeof(bool) || type == typeof(string)
+            || type == typeof(DateTime) || type == typeof(DateOnly);
+    }
+
     internal static SqlExpression? Translate(
         MethodCallExpression call, ExpressionVisitor visitor, ISqlExpressionFactory sql)
     {
@@ -44,9 +51,7 @@ internal static class OpenEdgePrimitiveCollection
 
         // Leave entity navigations and other query roots for EF to translate
         // before attempting to bind a collection as a scalar column.
-        if (call.Method.GetGenericArguments() is not [Type element]
-            || (element != typeof(int) && element != typeof(int?) && element != typeof(bool) && element != typeof(bool?)
-                && element != typeof(string) && element != typeof(DateTime) && element != typeof(DateTime?)))
+        if (call.Method.GetGenericArguments() is not [Type element] || !SupportsElement(element))
         {
             return null;
         }
@@ -80,7 +85,8 @@ internal static class OpenEdgePrimitiveCollection
             // Resolve their exact position with the JSON parser instead.
             if ((!first && !indexed) || skip != null || take != null || !IsBoundedArray(column)
                 || mapping.ElementTypeMapping is not RelationalTypeMapping itemMapping
-                || element == typeof(DateTime) && operation is nameof(Queryable.FirstOrDefault) or nameof(Queryable.ElementAtOrDefault))
+                || (element == typeof(DateTime) || element == typeof(DateOnly))
+                    && operation is nameof(Queryable.FirstOrDefault) or nameof(Queryable.ElementAtOrDefault))
             {
                 return null;
             }
@@ -197,6 +203,8 @@ internal static class OpenEdgePrimitiveCollection
         return mapping.Converter switch
         {
             CollectionToJsonStringConverter<string> => element.JsonValueReaderWriter is JsonStringReaderWriter,
+            CollectionToJsonStringConverter<DateOnly> or CollectionToJsonStringConverter<DateOnly?>
+                => element.JsonValueReaderWriter is JsonDateOnlyReaderWriter,
             CollectionToJsonStringConverter<DateTime> or CollectionToJsonStringConverter<DateTime?>
                 => element.JsonValueReaderWriter is JsonDateTimeReaderWriter,
             _ => IsScalarArray(mapping)
