@@ -63,8 +63,6 @@ namespace EntityFrameworkCore.OpenEdge.Infrastructure.Internal
 
             public override bool IsDatabaseProvider => true;
 
-            public override string LogFragment => "using OpenEdge";
-
             /// <inheritdoc />
             public override void PopulateDebugInfo(IDictionary<string, string> debugInfo)
             {

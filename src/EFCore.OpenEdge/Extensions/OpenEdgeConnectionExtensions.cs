@@ -21,8 +21,7 @@ namespace Microsoft.EntityFrameworkCore
             OpenEdgeOptionsExtension current = optionsBuilder.Options.FindExtension<OpenEdgeOptionsExtension>()
                 ?? new OpenEdgeOptionsExtension();
             RelationalOptionsExtension extension = current.WithConnection(connection, contextOwnsConnection);
-            IDbContextOptionsBuilderInfrastructure infrastructure = optionsBuilder;
-            infrastructure.AddOrUpdateExtension(extension);
+            optionsBuilder.ApplyOpenEdgeOptions(extension);
             if (configure != null)
             {
                 optionsBuilder.ConfigureOpenEdge(configure);

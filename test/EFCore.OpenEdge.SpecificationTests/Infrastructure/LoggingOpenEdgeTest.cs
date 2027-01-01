@@ -26,7 +26,8 @@ public sealed class LoggingOpenEdgeTest : LoggingRelationalTestBase<OpenEdgeDbCo
         services.AddEntityFrameworkOpenEdge();
         ServiceProvider provider = services.BuildServiceProvider(validateScopes: true);
         DbContextOptionsBuilder builder = new DbContextOptionsBuilder();
-        builder.UseInternalServiceProvider(provider).UseOpenEdge("DSN=LoggingOpenEdge");
+        // Keep the schema-less diagnostic models unqualified, using the connection's current schema.
+        builder.UseInternalServiceProvider(provider).UseOpenEdge("DSN=LoggingOpenEdge", defaultSchema: string.Empty);
         if (relationalAction != null)
         {
             builder.ConfigureOpenEdge(relationalAction);

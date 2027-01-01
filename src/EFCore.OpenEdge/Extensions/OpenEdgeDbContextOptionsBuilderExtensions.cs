@@ -2,11 +2,9 @@
 using EntityFrameworkCore.OpenEdge.Infrastructure.Internal;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 
-// Note!: Namespace intentionally matches EF Core provider convention
-// rather than file location for better user experience
-#pragma warning disable IDE0130
 namespace Microsoft.EntityFrameworkCore
 {
+    /// <summary>Configures OpenEdge connections and relational options.</summary>
     public static class OpenEdgeDbContextOptionsBuilderExtensions
     {
         /// <summary>
@@ -50,14 +48,15 @@ namespace Microsoft.EntityFrameworkCore
              *    services.AddDbContext<MyContext>(options => 
              *      options.UseOpenEdge("connection"));  // Automatic registration
              */
-            var extension = GetOrCreateExtension(optionsBuilder).WithConnectionString(connectionString);
-            
+            ArgumentNullException.ThrowIfNull(optionsBuilder);
+            RelationalOptionsExtension extension = GetOrCreateExtension(optionsBuilder).WithConnectionString(connectionString);
+
             if (defaultSchema != null)
             {
-                extension = ((OpenEdgeOptionsExtension) extension).WithDefaultSchema(defaultSchema);
+                extension = ((OpenEdgeOptionsExtension)extension).WithDefaultSchema(defaultSchema);
             }
-            
-            ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(extension);
+
+            optionsBuilder.ApplyOpenEdgeOptions(extension);
 
             optionsAction?.Invoke(optionsBuilder);
 
@@ -97,7 +96,18 @@ namespace Microsoft.EntityFrameworkCore
             => (DbContextOptionsBuilder<TContext>)UseOpenEdge(
                 (DbContextOptionsBuilder)optionsBuilder, connectionString, defaultSchema, optionsAction);
 
-        private static OpenEdgeOptionsExtension GetOrCreateExtension(DbContextOptionsBuilder optionsBuilder) 
+        internal static void ApplyOpenEdgeOptions(
+            this DbContextOptionsBuilder optionsBuilder, RelationalOptionsExtension extension)
+        {
+            IDbContextOptionsBuilderInfrastructure infrastructure = optionsBuilder;
+            infrastructure.AddOrUpdateExtension(extension);
+            // EF adds its relational defaults only for warnings the caller has
+            // not configured. Both connection overloads must apply the same rules.
+            CoreOptionsExtension core = optionsBuilder.Options.FindExtension<CoreOptionsExtension>() ?? new CoreOptionsExtension();
+            infrastructure.AddOrUpdateExtension(RelationalOptionsExtension.WithDefaultWarningConfiguration(core));
+        }
+
+        private static OpenEdgeOptionsExtension GetOrCreateExtension(DbContextOptionsBuilder optionsBuilder)
             => optionsBuilder.Options.FindExtension<OpenEdgeOptionsExtension>() ?? new OpenEdgeOptionsExtension();
     }
 }
