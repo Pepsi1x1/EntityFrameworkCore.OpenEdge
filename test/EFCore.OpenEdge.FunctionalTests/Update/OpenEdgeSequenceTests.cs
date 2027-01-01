@@ -7,6 +7,7 @@ using EFCore.OpenEdge.FunctionalTests.Shared;
 using EFCore.OpenEdge.FunctionalTests.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -98,6 +99,84 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
                 int storedKey = await context.Set<Order>().Where(row => row.Id == order.Id)
                     .Select(row => row.CustomerId).SingleAsync();
                 Assert.Equal(supplied.Id, storedKey);
+                await transaction.RollbackAsync();
+            }
+            finally
+            {
+                await DropSequenceAsync(context, sequence);
+            }
+        }
+
+        /// <summary>Only an unset read-only key can receive a permanent sequence value.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ReadOnlyKeysRejectExplicitValuesAndGenerateMissingKeysAsync(bool useAsync)
+        {
+            DbContextOptions<ReadOnlySequenceCustomerContext> options = base.CreateOptionsBuilder<ReadOnlySequenceCustomerContext>().Options;
+            await using ReadOnlySequenceCustomerContext context = new ReadOnlySequenceCustomerContext(options);
+            ISequence sequence = await CreateSequenceAsync(context, ReadOnlySequenceCustomerContext.SEQUENCE_NAME);
+            try
+            {
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                Customer supplied = new Customer { Id = 6754, Name = "Explicit key" };
+                context.Add(supplied);
+                InvalidOperationException error = useAsync
+                    ? await Assert.ThrowsAsync<InvalidOperationException>(() => context.SaveChangesAsync())
+                    : Assert.Throws<InvalidOperationException>(() => context.SaveChanges());
+                string expected = CoreStrings.PropertyReadOnlyBeforeSave(nameof(Customer.Id), nameof(Customer));
+                Assert.Equal(expected, error.Message);
+                Assert.Equal(6754, supplied.Id);
+                context.ChangeTracker.Clear();
+
+                Customer unset = new Customer { Name = "Generated key" };
+                EntityEntry<Customer> entry = useAsync ? await context.AddAsync(unset) : context.Add(unset);
+                PropertyEntry<Customer, int> key = entry.Property(customer => customer.Id);
+                Assert.True(key.IsTemporary);
+                int written = useAsync ? await context.SaveChangesAsync() : context.SaveChanges();
+
+                Assert.Equal(1, written);
+                Assert.False(key.IsTemporary);
+                Assert.Equal(6755, unset.Id);
+                int[] stored = await context.Set<Customer>().Where(customer => customer.Id == 6754 || customer.Id == 6755)
+                    .Select(customer => customer.Id).ToArrayAsync();
+                Assert.Equal(new[] { 6755 }, stored);
+                await transaction.RollbackAsync();
+            }
+            finally
+            {
+                await DropSequenceAsync(context, sequence);
+            }
+        }
+
+        /// <summary>Deferred generation consumes a value for each missing key and propagates it before insert.</summary>
+        [Fact]
+        public async Task OnSaveGenerationPreservesSuppliedKeysAndUpdatesDependentsAsync()
+        {
+            DbContextOptions<DeferredSequenceCustomerContext> options = base.CreateOptionsBuilder<DeferredSequenceCustomerContext>().Options;
+            await using DeferredSequenceCustomerContext context = new DeferredSequenceCustomerContext(options);
+            ISequence sequence = await CreateSequenceAsync(context, DeferredSequenceCustomerContext.SEQUENCE_NAME);
+            try
+            {
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                Customer supplied = new Customer { Id = 6765, Name = "Supplied" };
+                Customer generated = new Customer { Name = "Generated" };
+                Order order = new Order { Id = 6767, Customer = generated, OrderDate = new DateOnly(2025, 5, 2) };
+                await context.AddRangeAsync(supplied, order);
+
+                int written = await context.SaveChangesAsync();
+
+                Assert.Equal(3, written);
+                Assert.Equal(6765, supplied.Id);
+                Assert.Equal(6760, generated.Id);
+                Assert.Equal(generated.Id, order.CustomerId);
+                Customer next = new Customer { Name = "Next" };
+                context.Add(next);
+                context.SaveChanges();
+                Assert.Equal(6761, next.Id);
+                int storedKey = await context.Set<Order>().Where(row => row.Id == order.Id)
+                    .Select(row => row.CustomerId).SingleAsync();
+                Assert.Equal(generated.Id, storedKey);
                 await transaction.RollbackAsync();
             }
             finally

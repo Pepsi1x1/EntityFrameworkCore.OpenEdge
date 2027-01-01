@@ -1,6 +1,7 @@
 #nullable enable
 
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace EntityFrameworkCore.OpenEdge.ValueGeneration;
@@ -17,4 +18,13 @@ internal sealed class OpenEdgeDeferredSequenceValueGenerator(ValueGenerator temp
     /// <inheritdoc />
     protected override object? NextValue(EntityEntry entry)
         => temporary.Next(entry);
+
+    /// <inheritdoc />
+    public override ValueGenerator WithConverter(ValueConverter converter)
+    {
+        // Both the tracking value and the permanent sequence result must use the model key type.
+        ValueGenerator trackingKey = temporary.WithConverter(converter);
+        ValueGenerator permanentKey = this.Sequence.WithConverter(converter);
+        return new OpenEdgeDeferredSequenceValueGenerator(trackingKey, permanentKey);
+    }
 }

@@ -89,6 +89,8 @@ modelBuilder.Entity<Customer>(entity =>
 
 Omit `HasSequence` when the sequence is managed outside migrations. `Add` and `AddAsync` fetch keys before insertion and preserve explicitly supplied non-default values. OpenEdge increments before returning the first value, so the sequence range must include the initial value minus the increment.
 
+To track a graph without opening a connection, use `.UseOpenEdgeSequenceOnSave("CustomerSequence", "PUB")` on its numeric primary key. EF tracks missing keys and related foreign keys with temporary values. `SaveChanges` or `SaveChangesAsync` obtains permanent values from the sequence before inserting rows. Explicit keys follow EF's configured before-save behavior.
+
 Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated non-key values are read back in the same transaction using the complete key. A server-generated key that is unknown at insert time cannot be used for that lookup.
 
 ### JSON mapping and tracked updates

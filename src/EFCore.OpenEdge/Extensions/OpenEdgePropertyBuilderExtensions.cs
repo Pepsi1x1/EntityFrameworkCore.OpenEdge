@@ -48,7 +48,7 @@ namespace Microsoft.EntityFrameworkCore
 
         /// <summary>
         /// Gets a value from the specified OpenEdge sequence when an entity with an unset key is added.
-        /// Keys configured to ignore supplied values receive their permanent value during SaveChanges.
+        /// Keys configured to ignore or reject supplied values receive their permanent value during SaveChanges.
         /// Declare the sequence with <c>ModelBuilder.HasSequence</c> if EF should create it in migrations.
         /// </summary>
         /// <param name="propertyBuilder">The numeric property to generate.</param>
@@ -57,6 +57,25 @@ namespace Microsoft.EntityFrameworkCore
         /// <returns>The same builder for further configuration.</returns>
         public static PropertyBuilder<TProperty> UseOpenEdgeSequence<TProperty>(
             this PropertyBuilder<TProperty> propertyBuilder, string name, string? schema = null)
+            where TProperty : struct, INumber<TProperty>
+            => ConfigureSequence(propertyBuilder, name, schema, deferUntilSave: false);
+
+        /// <summary>
+        /// Tracks an unset primary key with a temporary value and obtains its permanent value
+        /// from an OpenEdge sequence during SaveChanges. Explicit keys follow EF's before-save behavior.
+        /// Declare the sequence with <c>ModelBuilder.HasSequence</c> if EF should create it in migrations.
+        /// </summary>
+        /// <param name="propertyBuilder">The numeric primary key property to generate.</param>
+        /// <param name="name">The unqualified sequence name.</param>
+        /// <param name="schema">The sequence owner. Defaults to the model's default schema.</param>
+        /// <returns>The same builder for further configuration.</returns>
+        public static PropertyBuilder<TProperty> UseOpenEdgeSequenceOnSave<TProperty>(
+            this PropertyBuilder<TProperty> propertyBuilder, string name, string? schema = null)
+            where TProperty : struct, INumber<TProperty>
+            => ConfigureSequence(propertyBuilder, name, schema, deferUntilSave: true);
+
+        private static PropertyBuilder<TProperty> ConfigureSequence<TProperty>(
+            PropertyBuilder<TProperty> propertyBuilder, string name, string? schema, bool deferUntilSave)
             where TProperty : struct, INumber<TProperty>
         {
             ArgumentNullException.ThrowIfNull(propertyBuilder);
@@ -73,7 +92,8 @@ namespace Microsoft.EntityFrameworkCore
                 throw new ArgumentException("OpenEdge sequence properties must be byte, short, int, long or decimal.", nameof(propertyBuilder));
             }
 
-            Func<IProperty, ITypeBase, ValueGenerator> factory = OpenEdgeSequenceValueGenerator<TProperty>.CreateFactory(name, schema);
+            Func<IProperty, ITypeBase, ValueGenerator> factory =
+                OpenEdgeSequenceValueGenerator<TProperty>.CreateFactory(name, schema, deferUntilSave);
             return propertyBuilder.ValueGeneratedOnAdd().HasValueGenerator(factory);
         }
     }

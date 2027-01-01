@@ -13,7 +13,7 @@ using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal;
 
-/// <summary>Allocates ignored sequence keys before EF orders inserts and binds dependent foreign keys.</summary>
+/// <summary>Allocates deferred sequence keys before EF orders inserts and binds dependent foreign keys.</summary>
 internal sealed class OpenEdgeDatabase(
     DatabaseDependencies dependencies,
     RelationalDatabaseDependencies relationalDependencies,
@@ -57,9 +57,10 @@ internal sealed class OpenEdgeDatabase(
 
             foreach (IProperty key in primaryKey.Properties)
             {
-                // EF propagates SetStoreGeneratedValue to dependents and writes that value even
-                // for ignored keys. Other generators keep their normal server readback behavior.
-                if (key.GetBeforeSaveBehavior() == PropertySaveBehavior.Ignore
+                // EF has already rejected explicit read-only keys. A supplied permanent key
+                // is replaced only when the model explicitly requests Ignore.
+                bool defer = key.GetBeforeSaveBehavior() == PropertySaveBehavior.Ignore || entry.HasTemporaryValue(key);
+                if (defer
                     && entry.IsStoreGenerated(key)
                     && key.GetValueGeneratorFactory() != null
                     && generators.TrySelect(key, key.DeclaringType, out ValueGenerator? generator)

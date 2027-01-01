@@ -19,18 +19,24 @@ namespace EntityFrameworkCore.OpenEdge.ValueGeneration
     internal sealed class OpenEdgeSequenceValueGenerator<TProperty>(string name, string? schema)
         : ValueGenerator<TProperty> where TProperty : struct, INumber<TProperty>
     {
-        internal static Func<IProperty, ITypeBase, ValueGenerator> CreateFactory(string name, string? schema)
+        internal static Func<IProperty, ITypeBase, ValueGenerator> CreateFactory(string name, string? schema, bool deferUntilSave = false)
             => (property, typeBase) =>
             {
+                bool isPrimaryKey = property.IsPrimaryKey();
+                if (deferUntilSave && !isPrimaryKey)
+                {
+                    throw new InvalidOperationException("UseOpenEdgeSequenceOnSave requires a primary key property.");
+                }
+
                 string? owner = schema ?? property.DeclaringType.Model.GetDefaultSchema();
                 OpenEdgeSequenceValueGenerator<TProperty> sequence = new OpenEdgeSequenceValueGenerator<TProperty>(name, owner);
-                if (!property.IsPrimaryKey() || property.GetBeforeSaveBehavior() != PropertySaveBehavior.Ignore)
+                if (!deferUntilSave && (!isPrimaryKey || property.GetBeforeSaveBehavior() == PropertySaveBehavior.Save))
                 {
                     return sequence;
                 }
 
-                // Ignore applies even when the entity already has an explicit key. Defer allocation
-                // for both paths so an initially unset key also consumes just one sequence value.
+                // EF validates read-only keys before saving. A temporary key keeps Throw's
+                // explicit-value check intact and avoids a wasted sequence value for Ignore.
                 TemporaryNumberValueGeneratorFactory factory = new TemporaryNumberValueGeneratorFactory();
                 ValueGenerator temporary = factory.Create(property, typeBase);
                 return new OpenEdgeDeferredSequenceValueGenerator(temporary, sequence);

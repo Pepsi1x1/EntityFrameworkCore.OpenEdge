@@ -59,6 +59,13 @@ public sealed class StoreGeneratedOpenEdgeTest(OpenEdgeStoreGeneratedFixture fix
 
     private static void ConfigureBackingFieldDefaults(ModelBuilder modelBuilder)
     {
+        // These properties are read back after insert through different field access modes.
+        modelBuilder.Entity<WithBackingFields>(b =>
+        {
+            b.Property(e => e.NullableAsNonNullable).HasDefaultValue(1);
+            b.Property(e => e.NonNullableAsNullable).HasDefaultValue(1);
+        });
+
         modelBuilder.Entity<WithNoBackingFields>(b =>
         {
             b.Property(e => e.TrueDefault).HasDefaultValue(true).HasSentinel(true);
@@ -86,14 +93,20 @@ public sealed class StoreGeneratedOpenEdgeTest(OpenEdgeStoreGeneratedFixture fix
 
     private static void ConfigureSequenceKeys(ModelBuilder modelBuilder)
     {
-        // This primary key also participates in a composite foreign key. Generation is explicit
-        // because the shared convention leaves dependent keys to relationship fixup.
         string owner = modelBuilder.Model.GetDefaultSchema()
             ?? throw new InvalidOperationException("The store-generated fixture requires an isolated schema.");
-        string sequence = owner + "_KEY";
-        modelBuilder.HasSequence<int>(sequence, "PUB");
+        // Each table gets an independent sequence tracked by the schema's cleanup routine.
+        // These relationships need temporary tracking keys until the graph is saved.
+        PropertyBuilder<int> product = modelBuilder.Entity<OptionalProduct>().Property(e => e.Id);
+        PropertyBuilder<int> category = modelBuilder.Entity<OptionalCategory>().Property(e => e.Id);
+        PropertyBuilder<int> principal = modelBuilder.Entity<StoreGenPrincipal>().Property(e => e.Id);
+        ConfigureDeferredKey(modelBuilder, product, owner + "_PROD");
+        ConfigureDeferredKey(modelBuilder, category, owner + "_CAT");
+        ConfigureDeferredKey(modelBuilder, principal, owner + "_GEN");
+
+        // The principal's primary key also participates in a composite foreign key.
         PropertyBuilder<int> key = modelBuilder.Entity<CompositePrincipal>().Property(e => e.Id);
-        key.UseOpenEdgeSequence(sequence, "PUB");
+        ConfigureDeferredKey(modelBuilder, key, owner + "_KEY");
 
         // The remaining numeric keys wrap integers in an enum, class, struct or record. Reuse
         // the provider's sequence generator with each property's existing EF converter.
@@ -123,5 +136,11 @@ public sealed class StoreGeneratedOpenEdgeTest(OpenEdgeStoreGeneratedFixture fix
                 return generator.WithConverter(converter);
             });
         }
+    }
+
+    private static void ConfigureDeferredKey(ModelBuilder modelBuilder, PropertyBuilder<int> key, string sequence)
+    {
+        modelBuilder.HasSequence<int>(sequence, "PUB");
+        key.UseOpenEdgeSequenceOnSave(sequence, "PUB");
     }
 }

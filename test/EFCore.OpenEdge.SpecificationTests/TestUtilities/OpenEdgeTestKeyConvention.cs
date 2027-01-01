@@ -33,10 +33,11 @@ internal sealed class OpenEdgeTestKeyConvention : IConventionSetPlugin, IModelFi
         Dictionary<string, string> sequences = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (IConventionProperty key in model.GetEntityTypes().SelectMany(type => type.GetDeclaredProperties()))
         {
-            // A TPT root key is also the derived tables' foreign key. Only the declaring
-            // type's own dependent relationships prevent generating a value at the root.
+            // Derived TPT rows and split table fragments reuse the root's generated key.
+            // An actual dependent still takes its value from the principal.
             if (key.ValueGenerated != ValueGenerated.OnAdd || !key.IsPrimaryKey()
-                || key.GetContainingForeignKeys().Any(foreignKey => foreignKey.DeclaringEntityType == key.DeclaringType)
+                || key.GetContainingForeignKeys().Any(foreignKey =>
+                    foreignKey.DeclaringEntityType == key.DeclaringType && !IsSplitTableLink(foreignKey))
                 || key.GetValueGeneratorFactory() != null || key.GetDefaultValueSql() != null
                 || key.TryGetDefaultValue(out _) || key.GetComputedColumnSql() != null)
             {
@@ -68,4 +69,12 @@ internal sealed class OpenEdgeTestKeyConvention : IConventionSetPlugin, IModelFi
             key.Builder.UseOpenEdgeSequence(sequence, "PUB");
         }
     }
+
+    private static bool IsSplitTableLink(IConventionForeignKey foreignKey)
+        => foreignKey.PrincipalEntityType == foreignKey.DeclaringEntityType
+            && foreignKey.IsUnique
+            && foreignKey.IsRequiredDependent
+            && foreignKey.PrincipalKey.IsPrimaryKey()
+            && foreignKey.Properties.SequenceEqual(foreignKey.PrincipalKey.Properties)
+            && foreignKey.DeclaringEntityType.GetMappingFragments(StoreObjectType.Table).Any();
 }
