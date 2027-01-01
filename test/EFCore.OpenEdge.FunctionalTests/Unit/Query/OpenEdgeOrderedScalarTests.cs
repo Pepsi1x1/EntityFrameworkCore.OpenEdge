@@ -67,6 +67,37 @@ public sealed class OpenEdgeOrderedScalarTests
         Assert.Matches("CAST\\(\"\\w+\"[.]\"Id\" AS (?i:bigint)\\) \\+ 1", sql);
     }
 
+    /// <summary>A missing independent first row must still match a null city.</summary>
+    [Fact]
+    public void EvaluatesIndependentJoinedFirstRowOnceForNullableEquality()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Where(customer => customer.City ==
+                context.Orders.OrderBy(order => order.Id).Select(order => order.Customer.City).FirstOrDefault())
+            .Select(customer => customer.Id).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("INNER JOIN", sql);
+        Assert.Equal(1, sql.Split("FETCH FIRST 1 ROWS ONLY").Length - 1);
+        Assert.Contains("\"oe_first\".\"oe_value\" IS NULL", sql);
+        Assert.Contains("\"City\" IS NULL", sql);
+    }
+
+    /// <summary>A filtered first row that depends on the outer customer cannot be shared.</summary>
+    [Fact]
+    public void KeepsCorrelatedFirstRowInsideItsCustomerScope()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Where(customer => customer.City ==
+                context.Orders.Where(order => order.CustomerId == customer.Id)
+                    .OrderBy(order => order.Id).Select(order => order.Customer.City).FirstOrDefault())
+            .Select(customer => customer.Id).ToQueryString();
+
+        Assert.DoesNotContain("\"oe_first\"", sql);
+        Assert.Contains("\"CustomerId\"", sql);
+        Assert.Contains("FETCH FIRST 1 ROWS ONLY", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()

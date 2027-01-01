@@ -61,7 +61,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         internal static SelectExpression Rewrite(
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
-            if (select.Alias == null || select.Tables is not [TableExpression parent]
+            if (select.Alias == null)
+            {
+                return OpenEdgeScalarEquality.Rewrite(select, sql);
+            }
+
+            if (select.Tables is not [TableExpression parent]
                 || select.IsDistinct || select.GroupBy.Count != 0 || select.Having != null
                 || select is { Offset: null, Limit: null })
             {

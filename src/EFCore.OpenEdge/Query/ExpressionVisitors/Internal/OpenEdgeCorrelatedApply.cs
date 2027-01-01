@@ -404,7 +404,7 @@ internal static class OpenEdgeCorrelatedApply
             _ => IsLocal(expression, parents)
         };
 
-    private static bool IsIndependentSource(TableExpressionBase source)
+    internal static bool IsIndependentSource(TableExpressionBase source)
         => source switch
         {
             TableExpression => true,
