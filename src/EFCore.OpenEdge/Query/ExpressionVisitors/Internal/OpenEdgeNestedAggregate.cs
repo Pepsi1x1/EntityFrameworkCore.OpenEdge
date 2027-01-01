@@ -29,15 +29,23 @@ internal static class OpenEdgeNestedAggregate
 
         // Start at the outer aggregate. A correlated scalar visited earlier by the
         // postprocessor still needs its filter for the parent's grouping keys.
-        if (!IsScalarAggregate(select) || select.Tables[0].Alias is not { } alias
-            || select.Predicate != null && !OpenEdgeAggregateScope.IsLocal(select.Predicate, alias)
-            || GetAggregate(select.Projection[0].Expression) is not { Arguments: [SqlExpression argument] }
-            || Lift(argument, alias, sql) is not { } lifted)
+        if (!IsSingleProjection(select) || select.Tables[0].Alias is not { } alias
+            || select.Predicate != null && !OpenEdgeAggregateScope.IsLocal(select.Predicate, alias))
         {
             return select;
         }
 
         ProjectionExpression projection = select.Projection[0];
+        // A projected SUM of child maxima has no aggregate at the root. Lift
+        // the entire correlated result so each level groups by its own keys.
+        SqlExpression? argument = GetAggregate(projection.Expression) is { Arguments: [SqlExpression input] }
+            ? input
+            : HasNestedAggregate(projection.Expression, alias) ? projection.Expression : null;
+        if (argument == null || Lift(argument, alias, sql) is not { } lifted)
+        {
+            return select;
+        }
+
         SqlExpression result = (SqlExpression)ReplacingExpressionVisitor.Replace(argument, lifted.Value, projection.Expression);
         return select.Update([select.Tables[0], lifted.Join], select.Predicate, [], null,
             [projection.Update(result)], [], null, null);
@@ -130,6 +138,7 @@ internal static class OpenEdgeNestedAggregate
     private static (JoinExpressionBase Join, SqlExpression Value)? Lift(
         SqlExpression argument, string parentAlias, ISqlExpressionFactory sql)
     {
+        argument = NormalizeGuardedKey(argument, parentAlias, sql);
         if (FindScalar(argument, parentAlias) is not { } scalar
             || OpenEdgeOrderedScalar.FirstKey(scalar, sql) is not ScalarSubqueryExpression normalized)
         {
@@ -137,7 +146,7 @@ internal static class OpenEdgeNestedAggregate
         }
 
         SelectExpression child = normalized.Subquery;
-        if (!IsScalarAggregate(child) || child.Tables[0] is not TableExpression source
+        if (!IsSingleProjection(child) || child.Tables[0] is not { Alias: not null } source || !CanGroup(source)
             || string.Equals(source.Alias, parentAlias, StringComparison.OrdinalIgnoreCase)
             || GetAggregate(child.Projection[0].Expression) is not { Arguments: [SqlExpression input] } aggregate)
         {
@@ -223,8 +232,69 @@ internal static class OpenEdgeNestedAggregate
         return (join, result);
     }
 
-    private static bool IsScalarAggregate(SelectExpression select)
-        => select.Tables is [TableExpression or SelectExpression] && select.Projection.Count == 1
+    private static SqlExpression NormalizeGuardedKey(SqlExpression argument, string parent, ISqlExpressionFactory sql)
+    {
+        if (argument is not CaseExpression
+            {
+                Operand: null, ElseResult: SqlConstantExpression fallback,
+                WhenClauses: [{ Test: ExistsExpression guard, Result: ScalarSubqueryExpression first }]
+            }
+            || guard.Subquery is not
+            {
+                Tables: [TableExpression tested], GroupBy.Count: 0, Having: null, Limit: null, Offset: null,
+                Predicate: SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+                }
+            }
+            || first.Subquery is not
+            {
+                Tables: [TableExpression selected],
+                Predicate: SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression otherLeft, Right: ColumnExpression otherRight
+                }
+            }
+            || tested.Table != selected.Table || tested.Alias == parent || selected.Alias == parent
+            || !SameColumn(left, otherLeft) || !SameColumn(right, otherRight))
+        {
+            return argument;
+        }
+
+        // FirstKey returns MIN/MAX only for a non-nullable first sort key.
+        // That aggregate is null exactly when the same child set is empty.
+        SqlExpression extremum = OpenEdgeOrderedScalar.FirstKey(first, sql);
+        return ReferenceEquals(extremum, first) ? argument : sql.Coalesce(extremum, fallback);
+
+        bool SameColumn(ColumnExpression test, ColumnExpression value)
+            => test.TableAlias == parent
+                ? test.Equals(value)
+                : test.TableAlias == tested.Alias && value.TableAlias == selected.Alias && test.Name == value.Name;
+    }
+
+    private static bool HasNestedAggregate(SqlExpression expression, string alias)
+        => FindScalar(expression, alias) is
+            { Subquery: { Tables: [{ Alias: { } child }], Projection: [ProjectionExpression result] } }
+            && GetAggregate(result.Expression) is { Arguments: [SqlExpression input] }
+            && FindScalar(input, child) != null;
+
+    private static bool CanGroup(TableExpressionBase source)
+        // Join the totals to the complete UNION ALL. A child matching both
+        // branches must contribute twice. Neither branch can refer to a parent.
+        => source is TableExpression || source is UnionExpression { IsDistinct: false } union
+            && IsLocalBranch(union.Source1) && IsLocalBranch(union.Source2);
+
+    private static bool IsLocalBranch(SelectExpression branch)
+        => branch is
+            {
+                Tables: [TableExpression table], GroupBy.Count: 0, Having: null,
+                Orderings.Count: 0, Offset: null, Limit: null
+            }
+            && (branch.Predicate == null || OpenEdgeAggregateScope.IsLocal(branch.Predicate, table.Alias))
+            && branch.Projection.All(item => OpenEdgeAggregateScope.IsLocal(item.Expression, table.Alias));
+
+    private static bool IsSingleProjection(SelectExpression select)
+        => select.Tables is [TableExpression or SelectExpression or UnionExpression] && select.Projection.Count == 1
             && !select.IsDistinct && select.GroupBy.Count == 0 && select.Having == null
             && select.Orderings.Count == 0 && select.Offset == null && select.Limit == null;
 
