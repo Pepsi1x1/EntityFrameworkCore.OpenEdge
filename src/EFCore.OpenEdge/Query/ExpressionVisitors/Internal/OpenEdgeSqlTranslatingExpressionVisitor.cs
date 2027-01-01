@@ -149,6 +149,25 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return this._sql.Convert(signed, typeof(int));
             }
 
+            Type leftType = Nullable.GetUnderlyingType(binaryExpression.Left.Type) ?? binaryExpression.Left.Type;
+            if (binaryExpression.NodeType is ExpressionType.Add or ExpressionType.Subtract
+                && (leftType == typeof(DateTime) || leftType == typeof(DateTimeOffset))
+                && this.Visit(binaryExpression.Left) is SqlExpression timestamp
+                && this.Visit(binaryExpression.Right) is SqlExpression other)
+            {
+                OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(this._sql);
+                bool subtract = binaryExpression.NodeType == ExpressionType.Subtract;
+                if (other.Type == typeof(TimeSpan))
+                {
+                    return clock.Shift(timestamp, other, subtract);
+                }
+
+                if (subtract && other.Type == leftType)
+                {
+                    return clock.Elapsed(other, timestamp);
+                }
+            }
+
             if (binaryExpression.NodeType == ExpressionType.Subtract
                 && binaryExpression.Left.Type == typeof(TimeOnly)
                 && binaryExpression.Right.Type == typeof(TimeOnly)

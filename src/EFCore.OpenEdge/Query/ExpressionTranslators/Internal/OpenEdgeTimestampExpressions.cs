@@ -27,9 +27,78 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
         {
             // Returning a SQL TIME through ODBC loses the fractional component.
             SqlExpression midnight = sql.Convert(timestamp, typeof(DateOnly));
+            return this.Elapsed(midnight, timestamp);
+        }
+
+        internal static bool IsMillisecondDuration(SqlExpression expression)
+            => expression.TypeMapping?.Converter == MillisecondDuration.Converter;
+
+        internal SqlExpression Elapsed(SqlExpression start, SqlExpression end)
+        {
+            if (start.Type == typeof(DateTimeOffset))
+            {
+                start = this.Utc(start);
+                end = this.Utc(end);
+            }
+
             SqlExpression unit = sql.Fragment("SQL_TSI_FRAC_SECOND");
-            return sql.Function("TIMESTAMPDIFF", [unit, midnight, timestamp], true, [false, true, true],
+            return sql.Function("TIMESTAMPDIFF", [unit, start, end], true, [false, true, true],
                 typeof(TimeSpan), MillisecondDuration);
+        }
+
+        internal SqlExpression Shift(SqlExpression timestamp, SqlExpression duration, bool subtract)
+        {
+            // TIMESTAMPADD accepts signed 32-bit counts. Both the day count and
+            // the signed remainder fit even when the total milliseconds do not.
+            SqlExpression milliseconds = this.DurationMilliseconds(duration);
+            if (subtract)
+            {
+                milliseconds = sql.Negate(milliseconds);
+            }
+
+            SqlExpression day = sql.Constant(TimeSpan.MillisecondsPerDay);
+            SqlExpression days = sql.Divide(milliseconds, day);
+            SqlExpression remainder = sql.Modulo(milliseconds, day);
+            bool zoned = timestamp.Type == typeof(DateTimeOffset);
+            SqlExpression local = zoned ? sql.Convert(timestamp, typeof(DateTime)) : timestamp;
+            SqlExpression shifted = this.AddInterval("SQL_TSI_DAY", days, local);
+            shifted = this.AddInterval("SQL_TSI_FRAC_SECOND", remainder, shifted);
+            if (!zoned)
+            {
+                return shifted;
+            }
+
+            // The timestamp functions return a local wall clock without an offset.
+            // TO_CHAR separates the sign from the hours with a space.
+            SqlExpression zone = this.OffsetText(timestamp);
+            SqlExpression space = sql.Constant(" ");
+            SqlExpression empty = sql.Constant(string.Empty);
+            SqlExpression suffix = sql.Function("REPLACE", [zone, space, empty], true, [true, false, false], typeof(string));
+            return this.AtOffset(shifted, suffix);
+        }
+
+        private SqlExpression DurationMilliseconds(SqlExpression duration)
+        {
+            if (duration is SqlParameterExpression or SqlConstantExpression)
+            {
+                // Bind the duration as an interval, including negative values and whole days.
+                duration = sql.ApplyTypeMapping(duration, MillisecondDuration);
+            }
+
+            if (IsMillisecondDuration(duration))
+            {
+                return sql.Convert(duration, typeof(long));
+            }
+
+            if (duration.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            {
+                SqlExpression ticks = sql.Convert(duration, typeof(long));
+                SqlExpression divisor = sql.Constant(TimeSpan.TicksPerMillisecond);
+                return sql.Divide(ticks, divisor);
+            }
+
+            // A mapped SQL TIME column represents the elapsed time since midnight.
+            return this.Milliseconds(duration);
         }
 
         internal SqlExpression Now()
@@ -45,17 +114,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         internal SqlExpression AtOffset(SqlExpression dateTime, TimeSpan offset)
         {
-            SqlExpression date = sql.Convert(dateTime, typeof(string));
             string sign = offset < TimeSpan.Zero ? "-" : "+";
             string zone = offset.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
             SqlExpression suffix = sql.Constant(sign + zone);
+            return this.AtOffset(dateTime, suffix);
+        }
+
+        private SqlExpression AtOffset(SqlExpression dateTime, SqlExpression suffix)
+        {
+            SqlExpression date = sql.Convert(dateTime, typeof(string));
             SqlExpression text = sql.Add(date, suffix);
             return sql.Function("TO_TIMESTAMP_TZ", [text], true, [true], typeof(DateTimeOffset));
         }
 
         internal SqlExpression AddMinutes(SqlExpression timestamp, SqlExpression count)
+            => this.AddInterval("SQL_TSI_MINUTE", count, timestamp);
+
+        private SqlExpression AddInterval(string token, SqlExpression count, SqlExpression timestamp)
         {
-            SqlExpression unit = sql.Fragment("SQL_TSI_MINUTE");
+            SqlExpression unit = sql.Fragment(token);
+            if (count.Type != typeof(int))
+            {
+                count = sql.Convert(count, typeof(int));
+            }
+
             return sql.Function("TIMESTAMPADD", [unit, count, timestamp], true, [false, true, true], typeof(DateTime));
         }
 
@@ -73,11 +155,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             return this.Difference("SQL_TSI_FRAC_SECOND", midnight, value);
         }
 
+        private SqlExpression OffsetText(SqlExpression timestamp)
+        {
+            SqlExpression pattern = sql.Constant("TZH:TZM");
+            return sql.Function("TO_CHAR", [timestamp, pattern], true, [true, false], typeof(string));
+        }
+
         internal SqlExpression OffsetMinutes(SqlExpression timestamp)
         {
             // TZH contains a sign separated by a space from the two-hour digits.
-            SqlExpression pattern = sql.Constant("TZH:TZM");
-            SqlExpression text = sql.Function("TO_CHAR", [timestamp, pattern], true, [true, false], typeof(string));
+            SqlExpression text = this.OffsetText(timestamp);
             SqlExpression one = sql.Constant(1);
             SqlExpression two = sql.Constant(2);
             SqlExpression three = sql.Constant(3);

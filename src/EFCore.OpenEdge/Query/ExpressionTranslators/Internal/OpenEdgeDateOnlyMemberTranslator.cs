@@ -1,7 +1,6 @@
 #nullable enable
 
 using System;
-using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -75,19 +74,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 }
             }
 
-            if (type == typeof(TimeSpan) && instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            if (type == typeof(TimeSpan) && OpenEdgeTimestampExpressions.IsMillisecondDuration(instance))
             {
-                return this.DurationComponent(instance, member.Name);
+                return this.DurationComponent(instance, member.Name, TimeSpan.TicksPerMillisecond);
             }
 
-            if (member.Name == nameof(TimeSpan.TotalDays)
-                && instance is SqlBinaryExpression { OperatorType: ExpressionType.Subtract } difference
-                && difference.Left.Type == typeof(DateTime) && difference.Right.Type == typeof(DateTime))
+            if (type == typeof(TimeSpan) && instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
             {
-                SqlExpression elapsed = clock.Difference("SQL_TSI_FRAC_SECOND", difference.Right, difference.Left);
-                SqlExpression milliseconds = sql.Convert(elapsed, typeof(double));
-                SqlExpression day = sql.Constant((double)TimeSpan.MillisecondsPerDay);
-                return sql.Divide(milliseconds, day);
+                return this.DurationComponent(instance, member.Name, 1);
             }
 
             if (member.Name == nameof(DateTime.Date))
@@ -151,8 +145,23 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             return value;
         }
 
-        private SqlExpression? DurationComponent(SqlExpression instance, string member)
+        private SqlExpression? DurationComponent(SqlExpression instance, string member, long ticksPerUnit)
         {
+            SqlExpression duration = sql.Convert(instance, typeof(long));
+            if (member == nameof(TimeSpan.TotalDays))
+            {
+                SqlExpression total = sql.Convert(duration, typeof(double));
+                SqlExpression day = sql.Constant((double)(TimeSpan.TicksPerDay / ticksPerUnit));
+                return sql.Divide(total, day);
+            }
+
+            if (member == nameof(TimeSpan.Days))
+            {
+                SqlExpression day = sql.Constant(TimeSpan.TicksPerDay / ticksPerUnit);
+                SqlExpression days = sql.Divide(duration, day);
+                return sql.Convert(days, typeof(int));
+            }
+
             (long period, long unit) = member switch
             {
                 nameof(TimeSpan.Hours) => (TimeSpan.TicksPerDay, TimeSpan.TicksPerHour),
@@ -168,10 +177,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
             // A duration stored as BIGINT can be negative or exceed 24 hours.
             // Take the signed remainder first so the final component fits in Int32.
-            SqlExpression ticks = sql.Convert(instance, typeof(long));
-            SqlExpression cycle = sql.Constant(period);
-            SqlExpression remainder = sql.Modulo(ticks, cycle);
-            SqlExpression divisor = sql.Constant(unit);
+            SqlExpression cycle = sql.Constant(period / ticksPerUnit);
+            SqlExpression remainder = sql.Modulo(duration, cycle);
+            SqlExpression divisor = sql.Constant(unit / ticksPerUnit);
             SqlExpression value = sql.Divide(remainder, divisor);
             return sql.Convert(value, typeof(int));
         }

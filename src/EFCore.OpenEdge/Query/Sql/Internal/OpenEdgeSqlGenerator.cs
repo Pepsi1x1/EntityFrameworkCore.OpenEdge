@@ -48,6 +48,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return result;
         }
 
+        /// <inheritdoc />
+        protected override bool RequiresParentheses(SqlExpression outerExpression, SqlExpression innerExpression)
+            // Projection parameters are inlined after translation. A negated literal
+            // can therefore start with two minus signs, opening a SQL line comment.
+            => outerExpression is SqlUnaryExpression { OperatorType: ExpressionType.Negate }
+                && innerExpression is SqlConstantExpression
+                || base.RequiresParentheses(outerExpression, innerExpression);
+
         protected override Expression VisitTable(TableExpression tableExpression)
         {
             // OpenEdge accepts table aliases in SELECT, but rejects them on a DML target.
