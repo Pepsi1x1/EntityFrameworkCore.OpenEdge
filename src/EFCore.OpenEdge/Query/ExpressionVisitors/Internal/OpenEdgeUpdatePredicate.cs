@@ -45,15 +45,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return update;
                 }
 
-                if (source is SelectExpression candidate && SelectsTargetRow(candidate, update.Table, join.JoinPredicate))
+                if (source is SelectExpression candidate)
                 {
-                    page = candidate;
+                    // EF may retrieve both the key and the old target value in a
+                    // derived join. Only its existence matters after key binding.
+                    SelectExpression reduced = OpenEdgeExistenceJoin.Reduce(candidate, [], sql);
+                    if (SelectsTargetRow(reduced, update.Table, join.JoinPredicate))
+                    {
+                        page = reduced;
+                        source = reduced;
+                    }
                 }
 
                 sources.Add(source);
                 match = match == null ? join.JoinPredicate : sql.AndAlso(join.JoinPredicate, match);
             }
-            else if (first.Alias != alias || !CollectSources(update, sources, ref match, sql))
+            else if (!CollectSources(update, sources, ref match, sql))
             {
                 return update;
             }
@@ -84,19 +91,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         {
             // For target-only setters a row is updated once if any combination of sources
             // matches. Keep all inner join conditions in the same EXISTS so they must hold
-            // for the same rows. Moving outer joins or APPLY would change that guarantee.
-            HashSet<string> aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { update.Table.Alias };
-            foreach (TableExpressionBase table in update.SelectExpression.Tables.Skip(1))
+            // for the same rows. The write target can itself be an inner join
+            // when updating a derived type or a required navigation.
+            HashSet<string> aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> local = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (TableExpressionBase table in update.SelectExpression.Tables)
             {
-                if (table is not JoinExpressionBase join || join is not (InnerJoinExpression or CrossJoinExpression)
-                    || join.Table.Alias is not string alias || !aliases.Add(alias)
-                    || string.Equals(alias, update.Table.Name, StringComparison.OrdinalIgnoreCase)
-                    || !IsIndependentSource(join.Table, update.Table.Alias))
+                TableExpressionBase source = table is JoinExpressionBase join ? join.Table : table;
+                if (table is not (TableExpression or InnerJoinExpression or CrossJoinExpression or LeftJoinExpression)
+                    || source.Alias is not string alias || !aliases.Add(alias))
                 {
                     return false;
                 }
 
-                if (join is InnerJoinExpression inner)
+                if (table is InnerJoinExpression inner)
                 {
                     if (!InScope(inner.JoinPredicate, aliases))
                     {
@@ -106,10 +114,41 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     match = match == null ? inner.JoinPredicate : sql.AndAlso(inner.JoinPredicate, match);
                 }
 
-                sources.Add(sources.Count == 0 ? join.Table : new CrossJoinExpression(join.Table));
+                if (alias == update.Table.Alias)
+                {
+                    if (table is LeftJoinExpression || source is not TableExpression target || target.Table != update.Table.Table)
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (string.Equals(alias, update.Table.Name, StringComparison.OrdinalIgnoreCase)
+                    || !IsIndependentSource(source, update.Table.Alias))
+                {
+                    return false;
+                }
+
+                local.Add(alias);
+                if (table is LeftJoinExpression left)
+                {
+                    // An ON predicate may refer only to tables still inside EXISTS.
+                    // Moving a failed match into WHERE would discard the outer row.
+                    if (sources.Count == 0 || !InScope(left.JoinPredicate, local))
+                    {
+                        return false;
+                    }
+
+                    sources.Add(left);
+                }
+                else
+                {
+                    sources.Add(sources.Count == 0 ? source : new CrossJoinExpression(source));
+                }
             }
 
-            return InScope(update.SelectExpression.Predicate, aliases);
+            return aliases.Contains(update.Table.Alias) && InScope(update.SelectExpression.Predicate, aliases);
         }
 
         private static bool IsIndependentSource(TableExpressionBase source, string targetAlias)
@@ -122,14 +161,25 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             // EF can push a source filter into a derived table before a CROSS JOIN.
             if (source is not SelectExpression
                 {
-                    Tables: [TableExpression table], IsDistinct: false, GroupBy.Count: 0, Having: null,
+                    Tables: [TableExpression table, ..], IsDistinct: false, GroupBy.Count: 0, Having: null,
                     Limit: null, Offset: null, Orderings.Count: 0
                 } select || table.Alias == targetAlias)
             {
                 return false;
             }
 
-            HashSet<string> aliases = new HashSet<string> { table.Alias };
+            HashSet<string> aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { table.Alias };
+            foreach (TableExpressionBase item in select.Tables.Skip(1))
+            {
+                if (item is not PredicateJoinExpressionBase { Table: TableExpression joined } predicateJoin
+                    || item is not (InnerJoinExpression or LeftJoinExpression)
+                    || joined.Alias == targetAlias || !aliases.Add(joined.Alias)
+                    || !InScope(predicateJoin.JoinPredicate, aliases))
+                {
+                    return false;
+                }
+            }
+
             return InScope(select.Predicate, aliases) && select.Projection.All(item => InScope(item.Expression, aliases));
         }
 
@@ -138,6 +188,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 null or SqlParameterExpression or SqlConstantExpression => true,
                 ColumnExpression column => aliases.Contains(column.TableAlias),
+                ExistsExpression { Subquery: { Tables: [TableExpression table], GroupBy.Count: 0, Having: null,
+                    Limit: null, Offset: null, Projection.Count: 0, Orderings.Count: 0 } query }
+                    => InScope(query.Predicate, new HashSet<string>(aliases, aliases.Comparer) { table.Alias }),
                 SqlUnaryExpression unary => InScope(unary.Operand, aliases),
                 SqlBinaryExpression binary => InScope(binary.Left, aliases) && InScope(binary.Right, aliases),
                 LikeExpression like => InScope(like.Match, aliases) && InScope(like.Pattern, aliases)
@@ -150,7 +203,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         // A self-join on arbitrary columns can read a different row. Only substitute
         // projected values when the join matches every component of the primary key.
         private static bool SelectsTargetRow(SelectExpression page, TableExpression target, SqlExpression predicate)
-            => page.Tables is [TableExpression table] && table.Table == target.Table
+            => page.Tables is [TableExpression table, ..] && table.Table == target.Table
+                && page.Tables.Skip(1).All(source => source is CrossJoinExpression or InnerJoinExpression or LeftJoinExpression)
                 && target.Table is ITable { PrimaryKey: { } key }
                 && key.Columns.All(column => MatchesKey(predicate, target.Alias, page, column.Name));
 

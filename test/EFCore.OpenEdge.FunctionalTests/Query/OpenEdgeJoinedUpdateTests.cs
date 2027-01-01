@@ -8,6 +8,60 @@ namespace EFCore.OpenEdge.FunctionalTests.Query;
 /// <summary>Checks that bulk updates match target rows without copying values from unrelated rows.</summary>
 public sealed class OpenEdgeJoinedUpdateTests : ECommerceTestBase
 {
+    /// <summary>The target may be between two other sources in the join sequence.</summary>
+    [Fact]
+    public void UpdatesOnlyMatchingRowsOfAnIntermediateTable()
+    {
+        using ECommerceTestContext context = base.CreateContext();
+        int[] expected = context.OrderItems.Where(item => item.Id > 1 && item.Order.CustomerId <= 2)
+            .Select(item => item.OrderId).Distinct().OrderBy(id => id).ToArray();
+        Assert.NotEmpty(expected);
+
+        int affected = (from customer in context.Customers
+                        join order in context.Orders on customer.Id equals order.CustomerId
+                        join item in context.OrderItems on order.Id equals item.OrderId
+                        where customer.Id <= 2 && item.Id > 1
+                        select new { Order = order, Item = item })
+            .ExecuteUpdate(setters => setters.SetProperty(pair => pair.Order.Status, "Matched"));
+
+        int[] actual = context.Orders.Where(order => order.Status == "Matched")
+            .OrderBy(order => order.Id).Select(order => order.Id).ToArray();
+        Assert.Equal(expected.Length, affected);
+        Assert.Equal(expected, actual);
+    }
+
+    /// <summary>An ordered lateral page can be empty, or contain multiple rows for one target.</summary>
+    [Fact]
+    public void RequiredLateralPageUpdatesEachMatchingCustomerOnce()
+    {
+        using ECommerceTestContext context = base.CreateContext();
+        int affected = context.Customers.Where(customer => customer.Id <= 3)
+            .SelectMany(customer => context.Orders.Where(order => order.Id < customer.Id)
+                .OrderBy(order => order.Id).Take(2), (customer, order) => new { Customer = customer, Order = order })
+            .ExecuteUpdate(setters => setters.SetProperty(pair => pair.Customer.Age, pair => pair.Customer.Age + 1));
+
+        int[] ages = context.Customers.Where(customer => customer.Id <= 3)
+            .OrderBy(customer => customer.Id).Select(customer => customer.Age).ToArray();
+        Assert.Equal(2, affected);
+        Assert.Equal(new[] { 30, 26, 36 }, ages);
+    }
+
+    /// <summary>An optional empty page cannot exclude an otherwise eligible target.</summary>
+    [Fact]
+    public void OptionalLateralPageKeepsCustomersWithNoMatch()
+    {
+        using ECommerceTestContext context = base.CreateContext();
+        int affected = context.Customers.Where(customer => customer.Id <= 3)
+            .SelectMany(customer => context.Orders.Where(order => order.Id < customer.Id)
+                .OrderBy(order => order.Id).Take(2).DefaultIfEmpty(), (customer, order) => new { Customer = customer, Order = order })
+            .ExecuteUpdate(setters => setters.SetProperty(pair => pair.Customer.Age, pair => pair.Customer.Age + 1));
+
+        int[] ages = context.Customers.Where(customer => customer.Id <= 3)
+            .OrderBy(customer => customer.Id).Select(customer => customer.Age).ToArray();
+        Assert.Equal(3, affected);
+        Assert.Equal(new[] { 31, 26, 36 }, ages);
+    }
+
     /// <summary>A setter can apply a scalar function to a target column after filtering via a related entity.</summary>
     [Fact]
     public void JoinedUpdateCanApplyFunctionsToTargetColumns()

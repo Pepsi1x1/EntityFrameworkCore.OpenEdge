@@ -39,7 +39,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 base.Dependencies.SqlExpressionFactory,
                 base.Dependencies.TypeMappingSource,
                 parametersDecorator,
-                base.Parameters.UseRelationalNulls);
+                base.Parameters.UseRelationalNulls,
+                processed is UpdateExpression or DeleteExpression);
 
             Expression query = visitor.Visit(processed);
             return visitor.Aliases?.Rewrite(query) ?? query;
@@ -49,7 +50,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             ISqlExpressionFactory sql,
             IRelationalTypeMappingSource mappings,
             ParametersCacheDecorator parameters,
-            bool useRelationalNulls) : ExpressionVisitor
+            bool useRelationalNulls,
+            bool isWrite) : ExpressionVisitor
         {
             private bool _inProjection;
             private bool _inBitwise;
@@ -137,6 +139,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 }
 
                 Expression visited = base.VisitExtension(node);
+                if (isWrite && visited is UpdateExpression or ExistsExpression)
+                {
+                    visited = OpenEdgeExistenceJoin.Rewrite(visited, sql);
+                }
+
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
