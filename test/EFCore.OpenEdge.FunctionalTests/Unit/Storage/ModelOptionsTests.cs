@@ -1,5 +1,6 @@
 using EFCore.OpenEdge.FunctionalTests.Integration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Xunit;
 
 namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
@@ -11,9 +12,12 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
         [Fact]
         public void ModelCacheDistinguishesDefaultSchemas()
         {
-            using StorageContext first = CreateContext("FirstOwner");
-            using StorageContext second = CreateContext("SecondOwner");
-            using StorageContext again = CreateContext("FirstOwner");
+            // Reference identity depends on cache residency. Give all three
+            // contexts the same cache without competing with other test models.
+            using MemoryCache cache = new MemoryCache(new MemoryCacheOptions());
+            using StorageContext first = CreateContext("FirstOwner", cache);
+            using StorageContext second = CreateContext("SecondOwner", cache);
+            using StorageContext again = CreateContext("FirstOwner", cache);
             Assert.NotSame(first.Model, second.Model);
             Assert.Same(first.Model, again.Model);
             Assert.Equal("SecondOwner", second.Model.GetDefaultSchema());
@@ -25,9 +29,10 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.DoesNotContain("CREATE SCHEMA", script);
         }
 
-        private static StorageContext CreateContext(string owner)
+        private static StorageContext CreateContext(string owner, IMemoryCache cache)
         {
             DbContextOptions<StorageContext> options = new DbContextOptionsBuilder<StorageContext>()
+                .UseMemoryCache(cache)
                 .UseOpenEdge("DSN=Offline", owner)
                 .Options;
             return new StorageContext(options);
