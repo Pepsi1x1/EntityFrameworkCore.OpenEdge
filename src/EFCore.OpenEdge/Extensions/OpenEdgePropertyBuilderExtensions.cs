@@ -39,14 +39,8 @@ namespace Microsoft.EntityFrameworkCore
             ArgumentNullException.ThrowIfNull(propertyBuilder);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ArgumentException.ThrowIfNullOrWhiteSpace(schema);
-            Type type = propertyBuilder.Metadata.ClrType;
-            Type? factory = type switch
-            {
-                _ when type == typeof(int) => typeof(OpenEdgeSequenceValueGeneratorFactory<int>),
-                _ when type == typeof(long) => typeof(OpenEdgeSequenceValueGeneratorFactory<long>),
-                _ when type == typeof(short) => typeof(OpenEdgeSequenceValueGeneratorFactory<short>),
-                _ => null
-            };
+            Type? factory = GetSequenceFactory(propertyBuilder.Metadata.ClrType)
+                ?? GetSequenceFactory(propertyBuilder.Metadata.GetValueConverter()?.ProviderClrType);
             if (factory == null || !propertyBuilder.CanSetAnnotation(SEQUENCE_NAME, name, fromDataAnnotation)
                 || !propertyBuilder.CanSetAnnotation(SEQUENCE_SCHEMA, schema, fromDataAnnotation)
                 || !propertyBuilder.CanSetAnnotation(SEQUENCE_ON_SAVE, null, fromDataAnnotation)
@@ -60,6 +54,15 @@ namespace Microsoft.EntityFrameworkCore
             propertyBuilder.HasNoAnnotation(SEQUENCE_ON_SAVE, fromDataAnnotation);
             return propertyBuilder;
         }
+
+        private static Type? GetSequenceFactory(Type? type)
+            => type switch
+            {
+                _ when type == typeof(int) => typeof(OpenEdgeSequenceValueGeneratorFactory<int>),
+                _ when type == typeof(long) => typeof(OpenEdgeSequenceValueGeneratorFactory<long>),
+                _ when type == typeof(short) => typeof(OpenEdgeSequenceValueGeneratorFactory<short>),
+                _ => null
+            };
 
         /// <summary>
         /// Gets a value from the specified OpenEdge sequence when an entity with an unset key is added.

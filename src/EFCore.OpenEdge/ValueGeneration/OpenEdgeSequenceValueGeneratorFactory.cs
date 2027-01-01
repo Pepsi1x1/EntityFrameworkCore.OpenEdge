@@ -4,6 +4,7 @@ using System;
 using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace EntityFrameworkCore.OpenEdge.ValueGeneration;
@@ -30,16 +31,26 @@ public sealed class OpenEdgeSequenceValueGeneratorFactory<TProperty> : ValueGene
 
         string? owner = property[OpenEdgePropertyBuilderExtensions.SEQUENCE_SCHEMA] as string
             ?? property.DeclaringType.Model.GetDefaultSchema();
-        OpenEdgeSequenceValueGenerator<TProperty> sequence = new OpenEdgeSequenceValueGenerator<TProperty>(name, owner);
-        if (!deferUntilSave && (!isPrimaryKey || property.GetBeforeSaveBehavior() == PropertySaveBehavior.Save))
+        ValueGenerator generator = new OpenEdgeSequenceValueGenerator<TProperty>(name, owner);
+        if (deferUntilSave || isPrimaryKey && property.GetBeforeSaveBehavior() != PropertySaveBehavior.Save)
         {
-            return sequence;
+            // EF validates read-only keys before saving. A temporary key keeps Throw's
+            // explicit-value check intact and avoids a wasted sequence value for Ignore.
+            TemporaryNumberValueGeneratorFactory factory = new TemporaryNumberValueGeneratorFactory();
+            ValueGenerator temporary = factory.Create(property, typeBase);
+            generator = new OpenEdgeDeferredSequenceValueGenerator(temporary, generator);
         }
 
-        // EF validates read-only keys before saving. A temporary key keeps Throw's
-        // explicit-value check intact and avoids a wasted sequence value for Ignore.
-        TemporaryNumberValueGeneratorFactory factory = new TemporaryNumberValueGeneratorFactory();
-        ValueGenerator temporary = factory.Create(property, typeBase);
-        return new OpenEdgeDeferredSequenceValueGenerator(temporary, sequence);
+        if (property.ClrType == typeof(TProperty))
+        {
+            return generator;
+        }
+
+        // EF only applies converters to generators it selects by convention. A
+        // registered factory must return values of the model's key type itself.
+        ValueConverter? converter = property.GetValueConverter();
+        return converter?.ProviderClrType == typeof(TProperty)
+            ? generator.WithConverter(converter)
+            : throw new InvalidOperationException("The sequence type must match the property or its value converter.");
     }
 }

@@ -61,6 +61,17 @@ public sealed class OpenEdgeCompiledModelTests
         Assert.Null(code["OpenEdge:SequenceSchema"]);
     }
 
+    /// <summary>Temporary sequence keys use the converted model type for change tracking.</summary>
+    [Fact]
+    public void ConvertsGeneratedNumbersToStronglyTypedKeys()
+    {
+        using SequenceContext context = CreateContext();
+        var key = context.Add(new ConvertedCustomer()).Property(customer => customer.Id);
+        Assert.True(key.IsTemporary);
+        Assert.True(key.CurrentValue.Value < 0);
+        Assert.IsType<OpenEdgeSequenceValueGeneratorFactory<int>>(key.Metadata.GetValueGeneratorFactory().Target);
+    }
+
     /// <summary>A convention may assign an unset numeric generator but cannot replace an explicit sequence.</summary>
     [Fact]
     public void PreservesSequenceConfigurationPrecedence()
@@ -91,6 +102,10 @@ public sealed class OpenEdgeCompiledModelTests
         {
             modelBuilder.Entity<Customer>().Property(row => row.Id).UseOpenEdgeSequenceOnSave("customer_key", "PUB");
             modelBuilder.Entity<Customer>().Property(row => row.Code).UseOpenEdgeSequence("customer_code");
+            var converted = modelBuilder.Entity<ConvertedCustomer>().Property(row => row.Id)
+                .HasConversion(key => key.Value, value => new CustomerKey(value)).ValueGeneratedOnAdd();
+            converted.Metadata.SetBeforeSaveBehavior(PropertySaveBehavior.Throw);
+            ((IConventionProperty)converted.Metadata).Builder.UseOpenEdgeSequence("converted_key", "PUB");
         }
     }
 
@@ -99,4 +114,11 @@ public sealed class OpenEdgeCompiledModelTests
         public int Id { get; set; }
         public long Code { get; set; }
     }
+
+    private sealed class ConvertedCustomer
+    {
+        public CustomerKey Id { get; set; }
+    }
+
+    private readonly record struct CustomerKey(int Value);
 }

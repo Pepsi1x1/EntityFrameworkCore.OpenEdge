@@ -44,14 +44,6 @@ internal sealed class OpenEdgeTestKeyConvention : IConventionSetPlugin, IModelFi
                 continue;
             }
 
-            // The driver has no identity read-back. Use real, schema-specific OpenEdge sequences
-            // and leave explicit keys, converters and server defaults under the fixture's control.
-            Type type = key.ClrType;
-            if (type != typeof(int) && type != typeof(long) && type != typeof(short))
-            {
-                continue;
-            }
-
             string? table = key.DeclaringType.GetTableName();
             if (table == null)
             {
@@ -59,14 +51,15 @@ internal sealed class OpenEdgeTestKeyConvention : IConventionSetPlugin, IModelFi
             }
 
             // Independent identity counters are significant in the EF seed graphs.
-            if (!sequences.TryGetValue(table, out string? sequence))
+            bool create = !sequences.TryGetValue(table, out string? sequence);
+            sequence ??= owner + "_" + sequences.Count.ToString(CultureInfo.InvariantCulture);
+            // Let the provider select the numeric generator, including explicit
+            // conversions to numeric store keys. Unsupported types need no sequence.
+            if (key.Builder.UseOpenEdgeSequence(sequence, "PUB") != null && create)
             {
-                sequence = owner + "_" + sequences.Count.ToString(CultureInfo.InvariantCulture);
                 sequences.Add(table, sequence);
                 model.AddSequence(sequence, "PUB");
             }
-
-            key.Builder.UseOpenEdgeSequence(sequence, "PUB");
         }
     }
 

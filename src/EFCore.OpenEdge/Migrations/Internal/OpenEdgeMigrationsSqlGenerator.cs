@@ -370,7 +370,7 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
         protected override void ForeignKeyConstraint(AddForeignKeyOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
             if ((operation.OnDelete is not (ReferentialAction.NoAction or ReferentialAction.Restrict)
-                    && !IsOwnershipConstraint(operation, model))
+                    && !HasTrackedCascade(operation, model))
                 || operation.OnUpdate is not (ReferentialAction.NoAction or ReferentialAction.Restrict))
             {
                 throw new NotSupportedException("OpenEdge foreign keys cannot cascade in the database. Configure ClientCascade or NoAction.");
@@ -392,10 +392,10 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             }
         }
 
-        private static bool IsOwnershipConstraint(AddForeignKeyOperation operation, IModel model)
+        private static bool HasTrackedCascade(AddForeignKeyOperation operation, IModel model)
         {
-            // EF requires Cascade metadata for ownership. SaveChanges deletes tracked owned rows
-            // before the parent. Keep the database FK restrictive so an unloaded row cannot be orphaned.
+            // Keep the database FK restrictive. Only a matching ownership or TPT
+            // link can rely on the deletion order EF enforces for tracked rows.
             if (model == null || operation.OnDelete != ReferentialAction.Cascade || operation.Name == null)
             {
                 return false;
@@ -405,9 +405,11 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             IForeignKeyConstraint constraint = table?.ForeignKeyConstraints.FirstOrDefault(candidate =>
                 candidate.Name == operation.Name && candidate.PrincipalTable.Name == operation.PrincipalTable
                 && candidate.PrincipalTable.Schema == operation.PrincipalSchema
-                && candidate.Columns.Select(column => column.Name).SequenceEqual(operation.Columns));
+                && candidate.Columns.Select(column => column.Name).SequenceEqual(operation.Columns)
+                && (operation.PrincipalColumns is not { Length: > 0 }
+                    || candidate.PrincipalColumns.Select(column => column.Name).SequenceEqual(operation.PrincipalColumns)));
             return constraint != null && constraint.MappedForeignKeys.Any()
-                && constraint.MappedForeignKeys.All(key => key.IsOwnership);
+                && constraint.MappedForeignKeys.All(key => key.RequiresCascadeMetadata());
         }
 
         protected override void Generate(CreateSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)

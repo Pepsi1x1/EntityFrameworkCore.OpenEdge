@@ -19,7 +19,7 @@ namespace EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal
                 .SelectMany(entity => entity.GetDeclaredForeignKeys());
             foreach (IConventionForeignKey foreignKey in foreignKeys)
             {
-                if (foreignKey.IsOwnership || foreignKey.DeleteBehavior != DeleteBehavior.Cascade
+                if (foreignKey.RequiresCascadeMetadata() || foreignKey.DeleteBehavior != DeleteBehavior.Cascade
                     || foreignKey.GetDeleteBehaviorConfigurationSource() != ConfigurationSource.Convention)
                 {
                     continue;

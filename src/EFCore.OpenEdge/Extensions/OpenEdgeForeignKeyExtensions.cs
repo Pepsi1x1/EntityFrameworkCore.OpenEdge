@@ -11,6 +11,14 @@ public static class OpenEdgeForeignKeyExtensions
 {
     private const string SAVE_CHANGES_ACTION = "OpenEdge:SaveChangesAction";
 
+    // Owned rows and TPT base/derived rows form a single entity graph. EF tracks
+    // the rows together and orders their deletes without a database cascade.
+    internal static bool RequiresCascadeMetadata(this IReadOnlyForeignKey foreignKey)
+        => foreignKey.IsOwnership
+            || foreignKey.IsBaseLinking()
+                && foreignKey.DeclaringEntityType.GetMappingStrategy() == RelationalAnnotationNames.TptMappingStrategy
+                && foreignKey.DeclaringEntityType.GetAllBaseTypes().Contains(foreignKey.PrincipalEntityType);
+
     /// <summary>
     /// Applies a cascade delete or sets nullable foreign keys to null for dependents
     /// outside the change tracker. The provider runs these statements in the same
