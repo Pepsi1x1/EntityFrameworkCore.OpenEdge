@@ -32,11 +32,11 @@ internal static class OpenEdgeCorrelatedApply
 
             if (source is OuterApplyExpression or CrossApplyExpression && table is SelectExpression
                 {
-                    Tables: [TableExpression child, ..], Predicate: { } predicate,
+                    Tables: [{ Alias: { } child } first, ..],
                     IsDistinct: false, Limit: null, Offset: null, Having: null, Orderings.Count: 0
-                } collection && !parents.Contains(child.Alias))
+                } collection && !parents.Contains(child) && IsIndependentSource(first))
             {
-                select = RewriteCollection(select, index, collection, child, predicate, parents, sql);
+                select = RewriteCollection(select, index, collection, child, parents, sql);
             }
 
             parents.Add(table.Alias);
@@ -46,7 +46,7 @@ internal static class OpenEdgeCorrelatedApply
     }
 
     private static SelectExpression RewriteCollection(SelectExpression select, int index, SelectExpression collection,
-        TableExpression child, SqlExpression predicate, HashSet<string> parents, ISqlExpressionFactory sql)
+        string child, HashSet<string> parents, ISqlExpressionFactory sql)
     {
         if (collection.Alias is not string alias)
         {
@@ -57,9 +57,11 @@ internal static class OpenEdgeCorrelatedApply
         bool optional = select.Tables[index] is OuterApplyExpression;
         List<ProjectionExpression> projections = new List<ProjectionExpression>();
         Dictionary<string, SqlExpression> lifted = new Dictionary<string, SqlExpression>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { child.Alias };
+        HashSet<string> locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { child };
+        collection = LiftInnerJoins(collection, locals, parents, sql);
 
-        if (!AreJoinsLocal(collection, locals, parents) || collection.GroupBy.Any(key => !IsLocal(key, locals)))
+        if (collection.Predicate is not { } predicate || !AreJoinsLocal(collection, locals, parents)
+            || collection.GroupBy.Any(key => !IsLocal(key, locals)))
         {
             return select;
         }
@@ -78,7 +80,7 @@ internal static class OpenEdgeCorrelatedApply
                     : column);
             }
             else if (IsLocal(projection.Expression, locals)
-                || grouped && OpenEdgeAggregateScope.IsLocal(projection.Expression, child.Alias, allowAggregates: true))
+                || grouped && OpenEdgeAggregateScope.IsLocal(projection.Expression, child, allowAggregates: true))
             {
                 projections.Add(projection);
             }
@@ -90,6 +92,20 @@ internal static class OpenEdgeCorrelatedApply
         }
 
         IReadOnlyList<TableExpressionBase> sources = collection.Tables;
+        if (!optional && lifted.Count == 0 && IsParentFilter(predicate, parents))
+        {
+            // A CROSS APPLY filtered only by the parent either returns the entire
+            // child set or nothing. Keep membership subqueries in WHERE, where
+            // OpenEdge permits their correlations, without joining duplicate keys.
+            SelectExpression independent = collection.Update(sources, null, collection.GroupBy, null,
+                projections, [], null, null);
+            TableExpressionBase[] cross = [.. select.Tables];
+            cross[index] = new CrossJoinExpression(independent);
+            SqlExpression condition = select.Predicate == null ? predicate : sql.AndAlso(select.Predicate, predicate);
+            return select.Update(cross, condition, select.GroupBy, select.Having, select.Projection,
+                select.Orderings, select.Offset, select.Limit);
+        }
+
         if (predicate is ExistsExpression exists)
         {
             if (exists.Subquery is not
@@ -162,36 +178,80 @@ internal static class OpenEdgeCorrelatedApply
         return lifted.Count == 0 ? result : new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(result);
     }
 
+    private static SelectExpression LiftInnerJoins(SelectExpression collection, HashSet<string> locals,
+        HashSet<string> parents, ISqlExpressionFactory sql)
+    {
+        // An inner join can equivalently filter a product. Move only the ON
+        // predicates that refer to a parent, keeping optional joins intact.
+        HashSet<string> scope = new HashSet<string>(locals, StringComparer.OrdinalIgnoreCase);
+        TableExpressionBase[]? tables = null;
+        SqlExpression? filter = collection.Predicate;
+        for (int index = 1; index < collection.Tables.Count; index++)
+        {
+            if (collection.Tables[index] is not PredicateJoinExpressionBase { Table.Alias: { } alias } join
+                || parents.Contains(alias) || !scope.Add(alias))
+            {
+                return collection;
+            }
+
+            if (join is InnerJoinExpression && !IsLocal(join.JoinPredicate, scope))
+            {
+                tables ??= [.. collection.Tables];
+                tables[index] = new CrossJoinExpression(join.Table);
+                filter = filter == null ? join.JoinPredicate : sql.AndAlso(filter, join.JoinPredicate);
+            }
+        }
+
+        return tables == null ? collection : collection.Update(tables, filter, collection.GroupBy, null,
+            collection.Projection, [], null, null);
+    }
+
+    private static bool IsParentFilter(SqlExpression expression, HashSet<string> parents)
+        => expression switch
+        {
+            InExpression { Subquery: { } subquery } contains
+                => IsLocal(contains.Item, parents) && IsClosedQuery(subquery, parents),
+            ExistsExpression exists => IsClosedQuery(exists.Subquery, parents),
+            SqlUnaryExpression unary => IsParentFilter(unary.Operand, parents),
+            SqlBinaryExpression binary => IsParentFilter(binary.Left, parents) && IsParentFilter(binary.Right, parents),
+            _ => IsLocal(expression, parents)
+        };
+
+    private static bool IsIndependentSource(TableExpressionBase source)
+        => source switch
+        {
+            TableExpression => true,
+            SelectExpression derived => IsClosedQuery(derived, []),
+            SetOperationBase set => IsClosedQuery(set.Source1, []) && IsClosedQuery(set.Source2, []),
+            _ => false
+        };
+
+    private static bool IsClosedQuery(SelectExpression query, HashSet<string> outer)
+    {
+        if (query is not
+            {
+                Tables: [{ Alias: { } alias } source], GroupBy.Count: 0, Having: null,
+                Limit: null, Offset: null, Orderings.Count: 0
+            } || !IsIndependentSource(source))
+        {
+            return false;
+        }
+
+        HashSet<string> scope = new HashSet<string>(outer, StringComparer.OrdinalIgnoreCase) { alias };
+        return query.Projection.All(item => IsLocal(item.Expression, scope))
+            && (query.Predicate == null || IsLocal(query.Predicate, scope));
+    }
+
     private static bool AreJoinsLocal(SelectExpression collection, HashSet<string> locals, HashSet<string> parents)
     {
         // Shared-table dependents are often optional joins to filtered views of
         // the same table. Every view must be independent before removing APPLY.
         foreach (TableExpressionBase source in collection.Tables.Skip(1))
         {
-            if (source is not (InnerJoinExpression or LeftJoinExpression)
-                || source is not PredicateJoinExpressionBase { Table.Alias: { } alias } join
-                || parents.Contains(alias) || !locals.Add(alias) || !IsLocal(join.JoinPredicate, locals))
-            {
-                return false;
-            }
-
-            if (join.Table is TableExpression)
-            {
-                continue;
-            }
-
-            if (join.Table is not SelectExpression
-                {
-                    Tables: [TableExpression table], GroupBy.Count: 0, Having: null,
-                    Limit: null, Offset: null, Orderings.Count: 0
-                } derived)
-            {
-                return false;
-            }
-
-            HashSet<string> scope = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { table.Alias };
-            if (derived.Projection.Any(item => !IsLocal(item.Expression, scope))
-                || derived.Predicate != null && !IsLocal(derived.Predicate, scope))
+            if (source is not (InnerJoinExpression or LeftJoinExpression or CrossJoinExpression)
+                || source is not JoinExpressionBase { Table.Alias: { } alias } join
+                || parents.Contains(alias) || !locals.Add(alias) || !IsIndependentSource(join.Table)
+                || join is PredicateJoinExpressionBase on && !IsLocal(on.JoinPredicate, locals))
             {
                 return false;
             }

@@ -98,6 +98,40 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Contains("\"Id\" * 2", sql);
     }
 
+    /// <summary>Repeated values in the membership subquery must not duplicate child rows.</summary>
+    [Fact]
+    public void EvaluatesParentMembershipOutsideTheCollection()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = (from parent in context.Customers
+                      from item in context.OrderItems.Where(item =>
+                          context.Orders.Select(order => order.CustomerId).Contains(parent.Id))
+                      select new { Parent = parent.Id, Item = item.Id }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("CROSS JOIN", sql);
+        Assert.Contains(" IN (", sql);
+        Assert.DoesNotContain("INNER JOIN", sql);
+    }
+
+    /// <summary>An inner join key captured from the parent belongs on the outer collection join.</summary>
+    [Fact]
+    public void PreservesEmptyCollectionsWithAParentJoinKey()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(parent => new
+        {
+            parent.Id,
+            Matches = context.OrderItems.Join(context.Orders, item => parent.Id, order => order.CustomerId,
+                (item, order) => new { Item = item.Id, Order = order.Id }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("CROSS JOIN", sql);
+        Assert.Matches("ON \"\\w+\"[.]\"Id\" = \"\\w+\"[.]\"oe_join_\\d+\"", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
