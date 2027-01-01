@@ -109,6 +109,90 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
+    /// <summary>LINQ inequality includes elements whose property is null or missing.</summary>
+    [Fact]
+    public void CountsEveryElementExceptEqualValues()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>()
+            .Where(record => record.Readings.Where(reading => reading.OptionalAmount != 8).Count() == 2)
+            .ToQueryString();
+
+        Assert.Contains("'#'", sql);
+        Assert.Contains(" - CAST(", sql);
+        Assert.Contains("'!EQ:0:'", sql);
+        Assert.Contains("'/OptionalAmount'", sql);
+        Assert.Contains("COALESCE(", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>A reversed comparison must use the correct nested array and preserve the bound parameter.</summary>
+    [Fact]
+    public void BindsTheValueComparedToANestedOptionalField()
+    {
+        using JsonContext context = CreateContext();
+        int threshold = 8;
+        string sql = context.Set<Record>()
+            .Where(record => record.Details.Lines.Any(line => threshold != line.Discount))
+            .ToQueryString();
+
+        Assert.Contains("'#/Lines'", sql);
+        Assert.Contains("'!EQ:1:'", sql);
+        Assert.Contains("'/Lines/Discount'", sql);
+        Assert.Contains("CAST(? AS VARCHAR", sql);
+        Assert.Contains(" > 0", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>EF processes a null argument as a null test, even after compiling the same query for a value.</summary>
+    [Fact]
+    public void KeepsANullParameterAsAnIsNotNullTest()
+    {
+        using JsonContext context = CreateContext();
+        int? threshold = 8;
+        IQueryable<Record> records = context.Set<Record>()
+            .Where(record => record.Readings.Count(reading => reading.OptionalAmount != threshold) == 2);
+
+        string bound = records.ToQueryString();
+        threshold = null;
+        string missing = records.ToQueryString();
+
+        Assert.Contains("'!EQ:0:'", bound);
+        Assert.Contains("CAST(? AS VARCHAR", bound);
+        Assert.DoesNotContain("'!EQ:0:'", missing);
+        Assert.Contains(" IS NOT NULL", missing);
+    }
+
+    /// <summary>SQL inequality excludes nulls when the application opts into relational null semantics.</summary>
+    [Fact]
+    public void RelationalInequalityExcludesMissingValues()
+    {
+        using JsonContext context = CreateContext(relationalNulls: true);
+        string sql = context.Set<Record>()
+            .Where(record => record.Readings.Count(reading => reading.OptionalAmount != 8) == 2)
+            .ToQueryString();
+
+        Assert.Contains("'!NE:0:'", sql);
+        Assert.DoesNotContain("'!EQ:0:'", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>An independent null check cannot be folded into the comparison of another property.</summary>
+    [Fact]
+    public void PreservesANullTestAgainstAnotherField()
+    {
+        using JsonContext context = CreateContext(relationalNulls: true);
+        string sql = context.Set<Record>().Where(record =>
+            record.Readings.Count(reading => reading.Amount != 8 || reading.OptionalAmount == null) == 2)
+            .ToQueryString();
+
+        Assert.Contains("SYSCALCTABLE", sql);
+        Assert.Contains("'/OptionalAmount'", sql);
+        Assert.Contains("'/Amount'", sql);
+        Assert.Contains(" IS NULL", sql);
+        Assert.DoesNotContain("'!EQ:0:'", sql);
+    }
+
     /// <summary>Array existence checks keep an integer parameter bound outside the ordinal source.</summary>
     [Fact]
     public void ComparesTheNumberOfMatchingElements()
@@ -255,10 +339,11 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.Contains(nameof(CoreEventId.DistinctAfterOrderByWithoutRowLimitingOperatorWarning), error.Message);
     }
 
-    private static JsonContext CreateContext()
+    private static JsonContext CreateContext(bool relationalNulls = false)
     {
         DbContextOptions<JsonContext> options = new DbContextOptionsBuilder<JsonContext>()
             .UseOpenEdge("DSN=Offline")
+            .ConfigureOpenEdge(provider => provider.UseRelationalNulls(relationalNulls))
             .ConfigureWarnings(warnings => warnings.Throw(CoreEventId.DistinctAfterOrderByWithoutRowLimitingOperatorWarning))
             .Options;
         return new JsonContext(options);
@@ -330,10 +415,12 @@ public sealed class OpenEdgeJsonCollectionTests
     private sealed class Line
     {
         public int Quantity { get; set; }
+        public int? Discount { get; set; }
     }
 
     private sealed class Reading
     {
         public int Amount { get; set; }
+        public int? OptionalAmount { get; set; }
     }
 }

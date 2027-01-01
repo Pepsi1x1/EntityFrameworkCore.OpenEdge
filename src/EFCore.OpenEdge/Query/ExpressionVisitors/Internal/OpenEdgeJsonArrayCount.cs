@@ -96,8 +96,9 @@ internal static class OpenEdgeJsonArrayCount
             }
             else if (Comparison(filter, document, array, ordinal, sql, text) is { } request)
             {
-                SqlExpression token = OpenEdgeJsonScalar.Lookup(document, request, sql, text);
-                result = sql.Convert(token, typeof(int), mappings.GetMapping(typeof(int)));
+                SqlExpression token = OpenEdgeJsonScalar.Lookup(document, request.Pointer, sql, text);
+                SqlExpression matches = sql.Convert(token, typeof(int), mappings.GetMapping(typeof(int)));
+                result = request.Complement ? sql.Subtract(length, matches) : matches;
             }
             else
             {
@@ -162,7 +163,7 @@ internal static class OpenEdgeJsonArrayCount
             _ => null
         };
 
-    private static SqlExpression? Comparison(SqlExpression filter, ColumnExpression document,
+    private static (SqlExpression Pointer, bool Complement)? Comparison(SqlExpression filter, ColumnExpression document,
         string array, ColumnExpression ordinal, ISqlExpressionFactory sql, RelationalTypeMapping text)
     {
         if (filter is not SqlBinaryExpression comparison)
@@ -170,8 +171,26 @@ internal static class OpenEdgeJsonArrayCount
             return null;
         }
 
+        // EF compensates nullable inequality with "field <> value OR field IS NULL".
+        // The parser's NE comparison excludes nulls. Subtracting equal elements
+        // from the array length also counts null or missing properties.
+        bool complement = comparison.OperatorType == ExpressionType.OrElse;
+        if (complement)
+        {
+            SqlBinaryExpression? unequal = CompensatedInequality(comparison.Left, comparison.Right)
+                ?? CompensatedInequality(comparison.Right, comparison.Left);
+            if (unequal == null)
+            {
+                return null;
+            }
+
+            comparison = unequal;
+        }
+
         bool reverse = comparison.Right is JsonScalarExpression;
         SqlExpression field = reverse ? comparison.Right : comparison.Left;
+        // EF has already replaced parameters whose value is null with a SQL
+        // null constant. A remaining parameter can still have a nullable CLR type.
         SqlExpression bound = reverse ? comparison.Left : comparison.Right;
         if (field is not JsonScalarExpression { Json: ColumnExpression owner } scalar
             || owner.TableAlias != document.TableAlias || owner.Name != document.Name
@@ -182,7 +201,7 @@ internal static class OpenEdgeJsonArrayCount
             return null;
         }
 
-        string? operation = Operator(comparison.OperatorType, reverse);
+        string? operation = complement ? "EQ" : Operator(comparison.OperatorType, reverse);
         if (operation == null)
         {
             return null;
@@ -219,6 +238,12 @@ internal static class OpenEdgeJsonArrayCount
         SqlExpression start = sql.Constant(prefix, text);
         SqlExpression threshold = sql.Convert(bound, typeof(string), text);
         SqlExpression request = sql.Add(start, threshold, text);
-        return sql.Add(request, sql.Constant(pointer.ToString(), text), text);
+        return (sql.Add(request, sql.Constant(pointer.ToString(), text), text), complement);
     }
+
+    private static SqlBinaryExpression? CompensatedInequality(SqlExpression predicate, SqlExpression nullTest)
+        => predicate is SqlBinaryExpression { OperatorType: ExpressionType.NotEqual } unequal
+            && nullTest is SqlUnaryExpression { OperatorType: ExpressionType.Equal, Operand: JsonScalarExpression field }
+            && (field.Equals(unequal.Left) || field.Equals(unequal.Right))
+                ? unequal : null;
 }
