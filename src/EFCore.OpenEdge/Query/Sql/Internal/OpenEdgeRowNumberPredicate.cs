@@ -72,8 +72,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 }
             }
 
-            // Each occurrence in the join has its own key. The combination identifies one
-            // result row even when several joined rows share the requested sort values.
+            // Each source that can multiply rows contributes a key. Their combination
+            // identifies one row even when several rows share the requested sort values.
             foreach (ColumnExpression key in keys)
             {
                 if (!identified.Contains((key.TableAlias, key.Name)))
@@ -120,17 +120,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             }
 
             bool optional = source is LeftJoinExpression;
-            if (table is TableExpression { Table: ITable { PrimaryKey: { } key } })
+            // Referencing a missing outer-joined row from a correlated COUNT can make
+            // OpenEdge return NULL. A to-one join never needs its own tie-breaker.
+            if (!optional || !OpenEdgeRankKey.HasAtMostOneMatch(source))
             {
-                foreach (IColumn column in key.Columns)
+                if (table is TableExpression { Table: ITable { PrimaryKey: { } key } })
                 {
-                    keys.Add(new ColumnExpression(
-                        column.Name, alias, column, column.ProviderClrType, column.StoreTypeMapping, optional));
+                    foreach (IColumn column in key.Columns)
+                    {
+                        keys.Add(new ColumnExpression(
+                            column.Name, alias, column, column.ProviderClrType, column.StoreTypeMapping, optional));
+                    }
                 }
-            }
-            else if (!OpenEdgeRankKey.TryProject(table, keys, optional))
-            {
-                return false;
+                else if (!OpenEdgeRankKey.TryProject(table, keys, optional))
+                {
+                    return false;
+                }
             }
 
             this._aliases.Add(alias, "oe_rank_" + alias);

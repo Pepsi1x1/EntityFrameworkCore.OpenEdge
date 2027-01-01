@@ -128,12 +128,47 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return -1;
         }
 
-        private static bool HasAtMostOneMatch(TableExpressionBase table)
-            => table is PredicateJoinExpressionBase
+        internal static bool HasAtMostOneMatch(TableExpressionBase table)
+        {
+            if (table is not PredicateJoinExpressionBase { Table.Alias: { } alias } join
+                || join is not (InnerJoinExpression or LeftJoinExpression))
             {
-                Table: TableExpression { Table: ITable { PrimaryKey: { } key } } joined
-            } join && join is InnerJoinExpression or LeftJoinExpression
-                && key.Columns.All(column => IsConstrained(join.JoinPredicate, joined.Alias, column.Name));
+                return false;
+            }
+
+            TableExpression? source = join.Table switch
+            {
+                TableExpression direct => direct,
+                SelectExpression { Tables: [TableExpression inner], GroupBy.Count: 0 } => inner,
+                _ => null
+            };
+            if (source?.Table is not ITable metadata)
+            {
+                return false;
+            }
+
+            // A simple equality on every unique column limits a join to one row.
+            // A filtered index only guarantees uniqueness for a subset of the table.
+            return metadata.UniqueConstraints.Any(key => key.Columns.All(IsBound))
+                || metadata.Indexes.Any(index => index.IsUnique && index.Filter == null && index.Columns.All(IsBound));
+
+            bool IsBound(IColumn column)
+            {
+                string name = column.Name;
+                if (join.Table is SelectExpression projection)
+                {
+                    int ordinal = FindColumn(projection, source.Alias, name);
+                    if (ordinal < 0)
+                    {
+                        return false;
+                    }
+
+                    name = projection.Projection[ordinal].Alias;
+                }
+
+                return IsConstrained(join.JoinPredicate, alias, name);
+            }
+        }
 
         private static bool IsConstrained(SqlExpression predicate, string alias, string name)
         {
