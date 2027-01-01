@@ -4,8 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq.Expressions;
-using EntityFrameworkCore.OpenEdge.Storage;
-using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -487,14 +485,7 @@ internal static class OpenEdgeJsonGrouping
             return null;
         }
 
-        // A column on EF's derived table may have lost the owning schema. Restore
-        // it from the physical document while retaining the original cast and path.
-        SqlFunctionExpression token = lookup.Token;
-        SqlExpression direct = table.Schema == null
-            ? token.Update(null, [document, lookup.Path])
-            : sql.Function(table.Schema, token.Name, [document, lookup.Path], token.IsNullable, [false, false],
-                token.Type, token.TypeMapping);
-        return (SqlExpression)ReplacingExpressionVisitor.Replace(token, direct, projected);
+        return OpenEdgeJsonScalar.RebindLookup(projected, lookup, document, table.Schema, sql);
     }
 
     private static ColumnExpression? RepresentativeColumn(
@@ -600,34 +591,9 @@ internal static class OpenEdgeJsonGrouping
 
     private static (SqlFunctionExpression Token, ColumnExpression Document, SqlConstantExpression Path)? JsonLookup(
         SqlExpression expression, string? alias, string? schema)
-    {
-        if (expression is SqlUnaryExpression { OperatorType: ExpressionType.Convert } conversion)
-        {
-            expression = conversion.Operand;
-        }
-
-        if (expression is SqlFunctionExpression
-            {
-                IsBuiltIn: true, Name: "SUBSTRING",
-                Arguments: [SqlFunctionExpression present, SqlConstantExpression { Value: 2 }]
-            }
-            && present is
-            {
-                IsBuiltIn: true, Name: "NULLIF",
-                Arguments: [SqlFunctionExpression token, SqlConstantExpression { Value: "0" }]
-            }
-            && token is
-            {
-                Name: OpenEdgeJsonFunctions.FUNCTION_NAME,
-                Arguments: [ColumnExpression { TypeMapping: OpenEdgeJsonTypeMapping } document, SqlConstantExpression { Value: string } path]
-            }
-            && (token.Schema == null || token.Schema == schema) && document.TableAlias == alias)
-        {
-            return (token, document, path);
-        }
-
-        return null;
-    }
+        => OpenEdgeJsonScalar.MatchLookup(expression) is { } lookup
+            && (lookup.Token.Schema == null || lookup.Token.Schema == schema) && lookup.Document.TableAlias == alias
+                ? lookup : null;
 
     private static bool CanRepeat(SqlExpression? expression, string alias)
         => expression switch

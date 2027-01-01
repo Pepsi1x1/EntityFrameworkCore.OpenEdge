@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Storage;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
@@ -75,6 +76,51 @@ internal static class OpenEdgeJsonScalar
         }
 
         return sql.Convert(value, scalar.Type, mapping);
+    }
+
+    internal static (SqlFunctionExpression Token, ColumnExpression Document, SqlConstantExpression Path)? MatchLookup(
+        SqlExpression expression)
+    {
+        if (expression is SqlUnaryExpression { OperatorType: ExpressionType.Convert } conversion)
+        {
+            expression = conversion.Operand;
+        }
+
+        if (expression is SqlFunctionExpression
+            {
+                IsBuiltIn: true, Instance: null, Name: "SUBSTRING",
+                Arguments: [SqlFunctionExpression present, SqlConstantExpression { Value: 2 }]
+            }
+            && present is
+            {
+                IsBuiltIn: true, Instance: null, Name: "NULLIF",
+                Arguments: [SqlFunctionExpression token, SqlConstantExpression { Value: "0" }]
+            }
+            && token is
+            {
+                Instance: null, Name: OpenEdgeJsonFunctions.FUNCTION_NAME,
+                Arguments: [ColumnExpression { TypeMapping: OpenEdgeJsonTypeMapping } document, SqlConstantExpression { Value: string } path]
+            })
+        {
+            return (token, document, path);
+        }
+
+        return null;
+    }
+
+    internal static SqlExpression RebindLookup(SqlExpression projected,
+        (SqlFunctionExpression Token, ColumnExpression Document, SqlConstantExpression Path) lookup,
+        ColumnExpression document, string? schema, ISqlExpressionFactory sql)
+    {
+        // A column on EF's derived table may have lost the owning schema. Restore
+        // it from the physical document while retaining the original cast and path.
+        SqlFunctionExpression token = lookup.Token;
+        string? owner = token.Schema ?? schema;
+        SqlExpression direct = owner == null
+            ? token.Update(null, [document, lookup.Path])
+            : sql.Function(owner, token.Name, [document, lookup.Path], token.IsNullable, [false, false],
+                token.Type, token.TypeMapping);
+        return (SqlExpression)ReplacingExpressionVisitor.Replace(token, direct, projected);
     }
 
     internal static void AppendProperty(StringBuilder pointer, string property)

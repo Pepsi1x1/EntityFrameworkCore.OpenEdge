@@ -22,6 +22,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         internal static SelectExpression Rewrite(
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
+            if (OpenEdgeJsonPage.ProjectAfterJoin(select, sql) is { Tables: [_, OuterApplyExpression apply] } lifted
+                && IsIndependent(apply.Table))
+            {
+                select = lifted;
+            }
+
             SelectExpression independent = RewriteIndependentSources(select, sql);
             independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
