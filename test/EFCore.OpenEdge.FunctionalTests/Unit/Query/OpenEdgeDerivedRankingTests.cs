@@ -26,6 +26,48 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.Matches("\"oe_rank_\\w+\"[.]\"Team\" = \"\\w+\"[.]\"Team\"", sql);
             Assert.Matches("\"oe_rank_\\w+\"[.]\"Score\" > \"\\w+\"[.]\"Score\"", sql);
             Assert.Matches("\"oe_rank_\\w+\"[.]\"Code\" <= \"\\w+\"[.]\"Code\"", sql);
+            Assert.DoesNotContain("oe_current_", sql);
+        }
+
+        /// <summary>Each concrete row competes with both types, including peers with a null parent.</summary>
+        [Fact]
+        public void RanksNullablePartitionsInsideBothConcreteBranches()
+        {
+            using HierarchyContext context = CreateHierarchyContext();
+            string sql = context.Set<Member>()
+                .GroupBy(member => new { member.ParentCode, member.Team })
+                .Select(bucket => bucket.OrderBy(member => member.Code).First())
+                .ToQueryString();
+
+            Assert.DoesNotContain("ROW_NUMBER", sql);
+            string[] sections = sql.Split("SELECT COUNT(*)");
+            Assert.Collection(sections.Skip(1),
+                section => AssertFullUnion(section, "oe_current_left"),
+                section => AssertFullUnion(section, "oe_current_right"));
+
+            static void AssertFullUnion(string section, string branch)
+            {
+                Assert.Matches("(?s)FROM \\(.*?Members.*?UNION ALL.*?Guests.*?WHERE", section);
+                Assert.Contains($"\"{branch}\".\"ParentCode\" IS NULL", section);
+                Assert.Matches($"\"oe_rank_\\w+\"[.]\"Code\" <= \"{branch}\"[.]\"Code\"", section);
+                Assert.Matches($"\"oe_rank_\\w+\"[.]\"Team\" = \"{branch}\"[.]\"Team\"", section);
+            }
+        }
+
+        /// <summary>Retain the original filtered union when ranking needs the outer filter.</summary>
+        [Fact]
+        public void PreservesFilteredUnionRank()
+        {
+            using HierarchyContext context = CreateHierarchyContext();
+            string sql = context.Set<Member>()
+                .Where(member => member.Score > 5)
+                .GroupBy(member => member.ParentCode)
+                .Select(bucket => bucket.OrderBy(member => member.Code).First())
+                .ToQueryString();
+
+            Assert.DoesNotContain("ROW_NUMBER", sql);
+            Assert.DoesNotContain("oe_current_", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"Score\" > 5", sql);
         }
 
         /// <summary>A duplicated input cannot be ranked by its original primary key alone.</summary>
@@ -185,6 +227,8 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
         {
             public int Team { get; set; }
             public int Code { get; set; }
+            public string? ParentCode { get; set; }
+            public bool IsActive { get; set; }
             public int Score { get; set; }
         }
 
