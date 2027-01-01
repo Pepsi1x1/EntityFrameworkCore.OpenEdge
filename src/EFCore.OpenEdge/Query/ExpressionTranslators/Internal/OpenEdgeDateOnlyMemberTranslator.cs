@@ -2,6 +2,7 @@
 
 using System;
 using System.Reflection;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
@@ -50,6 +51,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                     nameof(DateTime.Today) => sql.Function("CURDATE", [], false, [], typeof(DateTime)),
                     _ => null
                 };
+            }
+
+            if (member.Name is nameof(DateTime.Microsecond) or nameof(DateTime.Nanosecond)
+                or nameof(TimeSpan.Microseconds) or nameof(TimeSpan.Nanoseconds))
+            {
+                return this.SubmillisecondComponent(instance,
+                    member.Name is nameof(DateTime.Nanosecond) or nameof(TimeSpan.Nanoseconds));
             }
 
             if (type == typeof(DateTimeOffset))
@@ -143,6 +151,38 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             }
 
             return value;
+        }
+
+        private SqlExpression? SubmillisecondComponent(SqlExpression instance, bool nanoseconds)
+        {
+            if (instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            {
+                // OpenEdge MOD rounds BIGINT through floating point. At MaxValue
+                // that changes the last tick from 7 to 8. Read only the required
+                // decimal digits and take ABS on the suffix to avoid overflow at MinValue.
+                SqlExpression ticks = sql.Convert(instance, typeof(long));
+                SqlExpression text = sql.Convert(ticks, typeof(string));
+                SqlExpression length = sql.Constant(nanoseconds ? 1 : 4);
+                SqlExpression suffix = sql.Function("RIGHT", [text, length], true, [true, false], typeof(string));
+                SqlExpression digits = sql.Convert(suffix, typeof(int));
+                SqlExpression magnitude = sql.Function("ABS", [digits], true, [true], typeof(int));
+                SqlExpression sign = sql.Function("SIGN", [ticks], true, [true], typeof(int));
+                SqlExpression remainder = sql.Multiply(sign, magnitude);
+                return nanoseconds
+                    ? sql.Multiply(remainder, sql.Constant((int)TimeSpan.NanosecondsPerTick))
+                    : sql.Divide(remainder, sql.Constant((int)TimeSpan.TicksPerMicrosecond));
+            }
+
+            // Native timestamps and TIMESTAMPDIFF retain milliseconds and ODBC TIME
+            // retains seconds. Smaller components are zero only for non-null values.
+            if (instance.TypeMapping is OpenEdgeTimestampTypeMapping or OpenEdgeTimestampTimezoneTypeMapping or OpenEdgeTimeTypeMapping
+                || OpenEdgeTimestampExpressions.IsMillisecondDuration(instance))
+            {
+                CaseWhenClause present = new CaseWhenClause(sql.IsNotNull(instance), sql.Constant(0));
+                return sql.Case([present], elseResult: null);
+            }
+
+            return null;
         }
 
         private SqlExpression? DurationComponent(SqlExpression instance, string member, long ticksPerUnit)
