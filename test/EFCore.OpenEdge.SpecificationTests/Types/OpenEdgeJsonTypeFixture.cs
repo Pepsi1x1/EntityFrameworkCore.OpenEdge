@@ -20,5 +20,6 @@ public abstract class OpenEdgeJsonTypeFixture<T> : RelationalTypeFixtureBase<T>
     {
         base.OnModelCreating(modelBuilder, context);
         OpenEdgeJsonStorage.Configure(modelBuilder);
+        OpenEdgeJsonStorage.ConfigurePrimitiveCollections(modelBuilder);
     }
 }

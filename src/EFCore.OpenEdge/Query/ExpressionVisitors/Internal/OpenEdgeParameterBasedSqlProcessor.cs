@@ -170,6 +170,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return this.Visit(element);
                 }
 
+                if (node is SelectExpression collection)
+                {
+                    node = OpenEdgePrimitiveCollection.BindComparison(collection, sql, this.ReadParameter);
+                }
+
                 Expression visited = base.VisitExtension(node);
                 if (isWrite && visited is UpdateExpression or ExistsExpression)
                 {

@@ -26,8 +26,65 @@ internal static class OpenEdgePrimitiveCollection
     internal static bool SupportsElement(Type element)
     {
         Type type = Nullable.GetUnderlyingType(element) ?? element;
-        return type == typeof(int) || type == typeof(bool) || type == typeof(string)
+        return type == typeof(short) || type == typeof(int) || type == typeof(long) || type == typeof(decimal)
+            || type == typeof(bool) || type == typeof(string) || type == typeof(Guid)
             || type == typeof(DateTime) || type == typeof(DateOnly);
+    }
+
+    internal static SelectExpression BindComparison(SelectExpression select, ISqlExpressionFactory sql,
+        Func<SqlParameterExpression, object?> readParameter)
+    {
+        if (select.Tables is not [FromSqlExpression positions] || select.Predicate == null
+            || positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION)?.Value is not string ordinal)
+        {
+            return select;
+        }
+
+        SqlExpression predicate = BindPredicate(select.Predicate);
+        return ReferenceEquals(predicate, select.Predicate) ? select : select.Update(select.Tables, predicate,
+            select.GroupBy, select.Having, select.Projection, select.Orderings, select.Offset, select.Limit);
+
+        SqlExpression BindPredicate(SqlExpression condition)
+        {
+            if (condition is not SqlBinaryExpression comparison)
+            {
+                return condition;
+            }
+
+            if (comparison.OperatorType is ExpressionType.AndAlso or ExpressionType.OrElse)
+            {
+                return comparison.Update(BindPredicate(comparison.Left), BindPredicate(comparison.Right));
+            }
+
+            bool reverse = comparison.Left is SqlParameterExpression;
+            SqlExpression element = reverse ? comparison.Right : comparison.Left;
+            SqlExpression bound = reverse ? comparison.Left : comparison.Right;
+            if (comparison.OperatorType is not (ExpressionType.Equal or ExpressionType.NotEqual
+                    or ExpressionType.GreaterThan or ExpressionType.LessThan or ExpressionType.GreaterThanOrEqual
+                    or ExpressionType.LessThanOrEqual)
+                || bound is not SqlParameterExpression { TypeMapping: not null } parameter
+                || element is not JsonScalarExpression
+                {
+                    Json: ColumnExpression document, Path: [{ ArrayIndex: ColumnExpression index }]
+                }
+                || index.TableAlias != positions.Alias || index.Name != ordinal || !IsBoundedArray(document)
+                || element.Type != parameter.Type)
+            {
+                return condition;
+            }
+
+            // Even a typed marker inside this correlated predicate yields 7481.
+            // Use the parameter's mapped SQL literal and disable command caching
+            // through readParameter. No other runtime values are specialized.
+            object? value = readParameter(parameter);
+            if (value is string text && text.Contains('\0'))
+            {
+                return condition;
+            }
+
+            SqlExpression literal = sql.Constant(value, parameter.Type, sensitive: true, parameter.TypeMapping);
+            return reverse ? comparison.Update(literal, element) : comparison.Update(element, literal);
+        }
     }
 
     internal static SqlExpression? Translate(
@@ -85,7 +142,7 @@ internal static class OpenEdgePrimitiveCollection
             // Resolve their exact position with the JSON parser instead.
             if ((!first && !indexed) || skip != null || take != null || !IsBoundedArray(column)
                 || mapping.ElementTypeMapping is not RelationalTypeMapping itemMapping
-                || (element == typeof(DateTime) || element == typeof(DateOnly))
+                || element.IsValueType && Nullable.GetUnderlyingType(element) == null
                     && operation is nameof(Queryable.FirstOrDefault) or nameof(Queryable.ElementAtOrDefault))
             {
                 return null;
@@ -194,14 +251,29 @@ internal static class OpenEdgePrimitiveCollection
 
     private static bool IsSupportedArray(RelationalTypeMapping mapping)
     {
-        if (mapping.ElementTypeMapping is not { Converter: null } element
+        if (mapping.ElementTypeMapping is not { } element
             || !string.Equals(mapping.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
+        // The provider stores Guid values as their canonical string representation.
+        // Other conversions may use a different spelling, scale or JSON token type.
+        if (element.Converter != null)
+        {
+            return mapping.Converter is CollectionToJsonStringConverter<Guid> or CollectionToJsonStringConverter<Guid?>
+                && element.Converter is GuidToStringConverter
+                && element.JsonValueReaderWriter is JsonConvertedValueReaderWriter<Guid, string>;
+        }
+
         return mapping.Converter switch
         {
+            CollectionToJsonStringConverter<short> or CollectionToJsonStringConverter<short?>
+                => element.JsonValueReaderWriter is JsonInt16ReaderWriter,
+            CollectionToJsonStringConverter<long> or CollectionToJsonStringConverter<long?>
+                => element.JsonValueReaderWriter is JsonInt64ReaderWriter,
+            CollectionToJsonStringConverter<decimal> or CollectionToJsonStringConverter<decimal?>
+                => element.JsonValueReaderWriter is JsonDecimalReaderWriter,
             CollectionToJsonStringConverter<string> => element.JsonValueReaderWriter is JsonStringReaderWriter,
             CollectionToJsonStringConverter<DateOnly> or CollectionToJsonStringConverter<DateOnly?>
                 => element.JsonValueReaderWriter is JsonDateOnlyReaderWriter,

@@ -22,6 +22,20 @@ internal static class OpenEdgeJsonStorage
     internal static Task InstallAsync(DbContext context, CancellationToken cancellationToken = default)
         => OpenEdgeTestFunction.InstallAsync(context, OpenEdgeJsonFunctions.CreateSql, cancellationToken);
 
+    internal static void ConfigurePrimitiveCollections(ModelBuilder modelBuilder)
+    {
+        foreach (IMutableEntityType type in modelBuilder.Model.GetEntityTypes())
+        {
+            foreach (IMutableProperty property in type.GetDeclaredProperties())
+            {
+                if (property.GetElementType() != null)
+                {
+                    property.SetMaxLength(OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH);
+                }
+            }
+        }
+    }
+
     internal static void Configure(ModelBuilder builder)
     {
         foreach (IMutableEntityType entity in builder.Model.GetEntityTypes())
