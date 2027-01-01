@@ -144,6 +144,38 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             => select.Projection.Select(item => item.Expression).OfType<ColumnExpression>()
                 .FirstOrDefault(item => item.TableAlias == table.Alias && item.Name == part.Name);
 
+        internal static IReadOnlyList<OrderingExpression> CompleteJoinedOrder(
+            SelectExpression select, IReadOnlyList<OrderingExpression> orderings)
+        {
+            // Grouping child counts can change the read order of tied parent
+            // rows. Keep every requested sort key before the parent identity.
+            if (select is not
+                {
+                    Alias: null, Limit: null, Offset: null,
+                    Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table, LeftJoinExpression, ..]
+                }
+                || select.Tables.Skip(1).Any(item => item is not LeftJoinExpression))
+            {
+                return orderings;
+            }
+
+            List<OrderingExpression> result = [.. orderings];
+            foreach (IColumn part in key.Columns)
+            {
+                if (ProjectedColumn(select, table, part) is not { } column)
+                {
+                    return orderings;
+                }
+
+                if (!orderings.Any(order => order.Expression.Equals(column)))
+                {
+                    result.Add(new OrderingExpression(column, ascending: true));
+                }
+            }
+
+            return result;
+        }
+
         private static List<OrderingExpression>? CompleteKeyOrder(SelectExpression select)
         {
             // OpenEdge can return ties in physical record order, which can change after

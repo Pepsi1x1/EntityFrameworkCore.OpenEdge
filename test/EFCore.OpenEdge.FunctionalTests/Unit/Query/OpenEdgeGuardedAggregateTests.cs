@@ -82,6 +82,37 @@ public sealed class OpenEdgeGuardedAggregateTests
         Assert.Equal(2, sql.Split("LEFT JOIN").Length - 1);
     }
 
+    /// <summary>Parents without matching children must compare against zero.</summary>
+    [Fact]
+    public void PreservesEmptySumsWhenFilteringParents()
+    {
+        using AggregateContext context = CreateContext();
+        string sql = context.Set<Parent>()
+            .Where(parent => parent.Id > parent.Children.Where(child => child.Id > 2).Sum(child => child.Id))
+            .ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("\"Id\" > 2", sql);
+        Assert.Contains("GROUP BY", sql);
+        Assert.Contains("\"Id\" > COALESCE(\"oe_totals\".\"oe_value\", 0)", sql);
+    }
+
+    /// <summary>Sort by an optional child's entries without losing a parent or the secondary ordering.</summary>
+    [Fact]
+    public void OrdersByAnOptionalRowsCount()
+    {
+        using AggregateContext context = CreateContext();
+        string sql = (from parent in context.Set<Parent>()
+                      from child in parent.Children.DefaultIfEmpty()
+                      orderby child.Entries.Count, child.Id descending
+                      select parent.Id).ToQueryString();
+
+        Assert.Equal(2, sql.Split("LEFT JOIN").Length - 1);
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains("\"oe_totals\".\"oe_value\"", sql);
+        Assert.Matches("ORDER BY 2, .*\"Id\" DESC, \"\\w+\"[.]\"Id\"$", sql);
+    }
+
     private static AggregateContext CreateContext()
     {
         DbContextOptions<AggregateContext> options = new DbContextOptionsBuilder<AggregateContext>()

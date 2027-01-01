@@ -53,7 +53,8 @@ internal static class OpenEdgeNullMembership
         }
 
         if (query.Tables is not ([TableExpression] or [TableExpression, LeftJoinExpression { Table: TableExpression or SelectExpression }])
-            || SourceAlias(left) is not { } leftAlias || SourceAlias(right) is not { } rightAlias)
+            || OpenEdgeAggregateScope.SourceAlias(left) is not { } leftAlias
+            || OpenEdgeAggregateScope.SourceAlias(right) is not { } rightAlias)
         {
             return exists;
         }
@@ -86,7 +87,7 @@ internal static class OpenEdgeNullMembership
                     Limit: null, Offset: null, GroupBy.Count: 0, Having: null, Orderings.Count: 0
                 } distinct],
                 Predicate: null, Projection: [ProjectionExpression projection]
-            } query || !IsUnpaged(query) || SourceAlias(projection.Expression) != alias)
+            } query || !IsUnpaged(query) || OpenEdgeAggregateScope.SourceAlias(projection.Expression) != alias)
         {
             return membership;
         }
@@ -105,7 +106,7 @@ internal static class OpenEdgeNullMembership
 
         OpenEdgeApplyLiftedColumns visitor = new OpenEdgeApplyLiftedColumns(alias, fields);
         SqlExpression lifted = (SqlExpression)visitor.Visit(projection.Expression);
-        if (SourceAlias(lifted) != table.Alias)
+        if (OpenEdgeAggregateScope.SourceAlias(lifted) != table.Alias)
         {
             return membership;
         }
@@ -114,20 +115,6 @@ internal static class OpenEdgeNullMembership
             [projection.Update(lifted)], [], null, null);
         return membership.Update(membership.Item, source);
     }
-
-    // Optional entities sharing a table use a CASE on their own required
-    // columns. Keep the entire presence test together with its value.
-    private static string? SourceAlias(SqlExpression value)
-        => value switch
-        {
-            ColumnExpression column => column.TableAlias,
-            CaseExpression
-            {
-                Operand: null, ElseResult: null,
-                WhenClauses: [{ Test: { } test, Result: ColumnExpression result }]
-            } when OpenEdgeAggregateScope.IsLocal(test, result.TableAlias) => result.TableAlias,
-            _ => null
-        };
 
     private static bool IsUnpaged(SelectExpression query)
         => query.GroupBy.Count == 0 && query.Having == null

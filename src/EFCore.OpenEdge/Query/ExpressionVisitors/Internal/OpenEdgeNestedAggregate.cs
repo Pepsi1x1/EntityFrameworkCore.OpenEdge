@@ -17,6 +17,29 @@ internal static class OpenEdgeNestedAggregate
 
     internal static SelectExpression Rewrite(SelectExpression select, ISqlExpressionFactory sql)
     {
+        // A correlated SUM in a filter can silently eliminate a parent with
+        // no children before its zero fallback is evaluated. Join the grouped
+        // values and keep the fallback in the original comparison.
+        if (select is
+            {
+                Tables: [TableExpression table], GroupBy.Count: 0, Having: null, IsDistinct: false,
+                Predicate: SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan
+                        or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual
+                } comparison
+            }
+            && FindScalar(comparison, table.Alias) is { Subquery.Projection: [{ Expression: SqlFunctionExpression
+                {
+                    Name: "COALESCE", IsBuiltIn: true,
+                    Arguments: [SqlFunctionExpression { Name: "SUM", IsBuiltIn: true }, SqlConstantExpression]
+                } }] }
+            && Lift(comparison, table.Alias, sql) is { Join: LeftJoinExpression } predicate)
+        {
+            return select.Update([table, predicate.Join], predicate.Value, [], null,
+                select.Projection, select.Orderings, select.Offset, select.Limit);
+        }
+
         if (select.Orderings.Count != 0)
         {
             return RewriteOrdering(select, sql);
@@ -88,7 +111,7 @@ internal static class OpenEdgeNestedAggregate
 
     private static SelectExpression RewriteOrdering(SelectExpression select, ISqlExpressionFactory sql)
     {
-        if (select.Tables is not [TableExpression or SelectExpression] || select.Tables[0].Alias is not { } alias
+        if (select.Tables is not [TableExpression or SelectExpression, ..]
             || select.IsDistinct || select.GroupBy.Count != 0 || select.Having != null)
         {
             return select;
@@ -112,7 +135,7 @@ internal static class OpenEdgeNestedAggregate
                 key = select.Projection[ordinal - 1].Expression;
             }
 
-            if (Lift(key, alias, sql) is not { } lifted)
+            if (LiftOrderingKey(select, key, sql) is not { } lifted)
             {
                 continue;
             }
@@ -128,11 +151,50 @@ internal static class OpenEdgeNestedAggregate
                 orderings[index] = ordering.Update(lifted.Value);
             }
 
-            return select.Update([select.Tables[0], lifted.Join], select.Predicate, [], null,
-                projections, orderings, select.Offset, select.Limit);
+            return select.Update([.. select.Tables, lifted.Join], select.Predicate, [], null,
+                projections, OpenEdgeOrdering.CompleteJoinedOrder(select, orderings), select.Offset, select.Limit);
         }
 
         return select;
+    }
+
+    private static (JoinExpressionBase Join, SqlExpression Value)? LiftOrderingKey(
+        SelectExpression select, SqlExpression key, ISqlExpressionFactory sql)
+    {
+        if (select.Tables.Count == 1)
+        {
+            return select.Tables[0].Alias is { } single ? Lift(key, single, sql) : null;
+        }
+
+        if (key is not SqlFunctionExpression
+            {
+                Name: "COALESCE", IsBuiltIn: true,
+                Arguments: [ScalarSubqueryExpression { Subquery.Projection:
+                    [{ Expression: SqlFunctionExpression { Name: "COUNT", IsBuiltIn: true } }] } count,
+                    SqlConstantExpression { Value: 0 or 0L }]
+            })
+        {
+            return null;
+        }
+
+        foreach (TableExpressionBase source in select.Tables)
+        {
+            TableExpressionBase parent = source is JoinExpressionBase join ? join.Table : source;
+            if (parent.Alias is not { } alias || Lift(count, alias, sql) is not { } lifted)
+            {
+                continue;
+            }
+
+            if (lifted.Join is LeftJoinExpression
+                && !select.Tables.Any(existing => string.Equals(
+                    existing is JoinExpressionBase other ? other.Table.Alias : existing.Alias,
+                    lifted.Join.Table.Alias, StringComparison.OrdinalIgnoreCase)))
+            {
+                return lifted;
+            }
+        }
+
+        return null;
     }
 
     private static (JoinExpressionBase Join, SqlExpression Value)? Lift(
@@ -170,16 +232,30 @@ internal static class OpenEdgeNestedAggregate
                     continue;
                 }
 
+                // A nullable navigation guard belongs in ON, so a missing
+                // parent produces an empty child group without losing its row.
+                if (term is SqlUnaryExpression
+                    {
+                        OperatorType: ExpressionType.NotEqual, Operand: { } guarded
+                    } && OpenEdgeAggregateScope.SourceAlias(guarded) == parentAlias)
+                {
+                    on = on == null ? term : sql.AndAlso(on, term);
+                    continue;
+                }
+
                 if (term is not SqlBinaryExpression
                     {
-                        OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+                        OperatorType: ExpressionType.Equal, Left: { } left, Right: { } right
                     } equality)
                 {
                     return null;
                 }
 
-                (ColumnExpression key, ColumnExpression parent) = left.TableAlias == parentAlias ? (right, left) : (left, right);
-                if (key.TableAlias != source.Alias || parent.TableAlias != parentAlias || key.Type == typeof(bool))
+                bool parentOnLeft = OpenEdgeAggregateScope.SourceAlias(left) == parentAlias;
+                SqlExpression parent = parentOnLeft ? left : right;
+                if ((parentOnLeft ? right : left) is not ColumnExpression key
+                    || key.TableAlias != source.Alias || OpenEdgeAggregateScope.SourceAlias(parent) != parentAlias
+                    || key.Type == typeof(bool))
                 {
                     return null;
                 }
