@@ -220,7 +220,10 @@ public sealed class OpenEdgeJsonCollectionTests
         string sql = context.Set<Record>().Where(record => record.Readings.Distinct().Count() == 2).ToQueryString();
 
         Assert.Contains("'^'", sql);
-        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains("COALESCE(LENGTH(REPLACE(SUBSTRING(", sql);
+        Assert.Contains(", 2), '0', '')), 0) = 2", sql);
+        Assert.Equal(1, sql.Split("EF_JSON_TOKEN").Length - 1);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
         Assert.DoesNotContain("SELECT DISTINCT", sql);
     }
 

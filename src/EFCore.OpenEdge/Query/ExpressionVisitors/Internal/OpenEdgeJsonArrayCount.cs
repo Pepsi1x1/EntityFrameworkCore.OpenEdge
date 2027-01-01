@@ -85,14 +85,24 @@ internal static class OpenEdgeJsonArrayCount
         if (filter != null)
         {
             RelationalTypeMapping text = mappings.GetMapping(typeof(string));
-            if (path is not SqlConstantExpression { Value: string array }
-                || Comparison(filter, document, array, ordinal, sql, text) is not { } request)
+            if (path is not SqlConstantExpression { Value: string array })
             {
                 return null;
             }
 
-            SqlExpression token = OpenEdgeJsonScalar.Lookup(document, request, sql, text);
-            result = sql.Convert(token, typeof(int), mappings.GetMapping(typeof(int)));
+            if (OpenEdgeJsonDistinct.Count(filter, document, array, ordinal, sql, text) is { } distinct)
+            {
+                result = distinct;
+            }
+            else if (Comparison(filter, document, array, ordinal, sql, text) is { } request)
+            {
+                SqlExpression token = OpenEdgeJsonScalar.Lookup(document, request, sql, text);
+                result = sql.Convert(token, typeof(int), mappings.GetMapping(typeof(int)));
+            }
+            else
+            {
+                return null;
+            }
         }
 
         // A SQL-null document has zero elements, including when its optional

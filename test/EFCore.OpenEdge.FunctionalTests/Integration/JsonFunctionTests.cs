@@ -1,11 +1,13 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Data.Odbc;
 using System.Linq;
 using EFCore.OpenEdge.FunctionalTests.TestUtilities;
 using EntityFrameworkCore.OpenEdge.Storage;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 namespace EFCore.OpenEdge.FunctionalTests.Integration;
@@ -36,6 +38,7 @@ public sealed class JsonFunctionTests : OpenEdgeTestBase
                 (string? Document, string? Pointer, string? Expected)[] cases = CreateCases();
                 InsertCases(connection, table, cases);
                 VerifyLookups(connection, table, function, cases);
+                VerifyDistinctCounts(connection, table, owner);
             }
             finally
             {
@@ -138,6 +141,73 @@ public sealed class JsonFunctionTests : OpenEdgeTestBase
         }
 
         Assert.False(reader.Read());
+    }
+
+    private static void VerifyDistinctCounts(OdbcConnection connection, string table, string owner)
+    {
+        (string? Document, int Expected)[] cases =
+        [
+            (null, 0),
+            ("{}", 0),
+            ("""{"Items":null}""", 0),
+            ("""{"Items":[]}""", 0),
+            ("""{"Items":[{"Value":1},{"Value":1}]}""", 1),
+            ("""{"Items":[{"Value":1},{"Value":2},{"Value":1.0}]}""", 2)
+        ];
+
+        // Leave the original lookup batch intact and query these inputs through
+        // EF so the composed mask expression and SQL-null guard are exercised.
+        using OdbcCommand insert = connection.CreateCommand();
+        insert.CommandText = $"INSERT INTO {table} (\"Id\", \"Doc\") VALUES (?, ?)";
+        OdbcParameter id = insert.Parameters.Add("id", OdbcType.Int);
+        OdbcParameter document = insert.Parameters.Add("document", OdbcType.VarChar, 1024);
+        for (int index = 0; index < cases.Length; index++)
+        {
+            id.Value = index - cases.Length;
+            document.Value = (object?)cases[index].Document ?? DBNull.Value;
+            insert.ExecuteNonQuery();
+        }
+
+        DbContextOptions<CountContext> options = new DbContextOptionsBuilder<CountContext>()
+            .UseOpenEdge(connection).Options;
+        using CountContext context = new CountContext(options, owner);
+        int[] counts = context.Set<Input>().Where(input => input.Id < 0).OrderBy(input => input.Id)
+            .Select(input => input.Doc!.Items.Distinct().Count()).ToArray();
+        Assert.Equal(cases.Select(value => value.Expected), counts);
+    }
+
+    private sealed class CountContext(DbContextOptions<CountContext> options, string owner) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Input>(entity =>
+            {
+                entity.ToTable("JsonInputs", owner);
+                entity.OwnsOne(input => input.Doc, document =>
+                {
+                    document.ToJson();
+                    document.OwnedEntityType.SetContainerColumnType("varchar(1024)");
+                    document.OwnsMany(value => value.Items);
+                });
+            });
+        }
+    }
+
+    private sealed class Input
+    {
+        public int Id { get; set; }
+        public Payload? Doc { get; set; }
+    }
+
+    private sealed class Payload
+    {
+        public List<Item> Items { get; set; } = [];
+    }
+
+    private sealed class Item
+    {
+        public decimal Value { get; set; }
     }
 
     private static void Execute(OdbcConnection connection, string statement)
