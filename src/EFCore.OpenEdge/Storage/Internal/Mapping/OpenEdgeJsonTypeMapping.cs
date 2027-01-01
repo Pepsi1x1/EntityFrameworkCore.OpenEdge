@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
-    /// <summary>Maps EF structural JSON documents to OpenEdge character large objects.</summary>
+    /// <summary>Maps EF structural JSON documents to OpenEdge character storage.</summary>
     public sealed class OpenEdgeJsonTypeMapping : StructuralJsonTypeMapping
     {
         /// <summary>The OpenEdge mapping used by compiled models for a structural JSON CLOB.</summary>
@@ -38,11 +38,34 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
         protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters parameters)
             => new OpenEdgeJsonTypeMapping(parameters);
 
+        /// <inheritdoc />
+        protected override void ConfigureParameter(DbParameter parameter)
+        {
+            if (parameter.Value is string json)
+            {
+                this.ValidateLength(json);
+            }
+
+            base.ConfigureParameter(parameter);
+        }
+
         protected override string GenerateNonNullSqlLiteral(object value)
         {
             string json = (string)value;
+            this.ValidateLength(json);
             string escaped = json.Replace("'", "''", StringComparison.Ordinal);
             return $"'{escaped}'";
+        }
+
+        private void ValidateLength(string json)
+        {
+            if (base.Size is int width && json.Length > width
+                && string.Equals(base.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"The serialized JSON document exceeds the configured VARCHAR({width}) column width. "
+                    + "Increase the container column size or use an unindexed CLOB.");
+            }
         }
 
         /// <summary>

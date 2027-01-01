@@ -20,6 +20,9 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Metadata
             accounts.Property<string>(PREFIX + "Branch");
             accounts.Property<string>(PREFIX + "Region");
             accounts.Property<string>("LocalCode").HasColumnName("ExplicitName");
+            accounts.HasIndex([PREFIX + "Branch"], PREFIX + "BranchIndex");
+            accounts.HasIndex([PREFIX + "Region"], PREFIX + "RegionIndex");
+            accounts.HasIndex(["LocalCode"], PREFIX + "LocalIndex").HasDatabaseName(PREFIX[..30] + "_1");
 
             accounts.HasOne(TABLE, null).WithMany().HasForeignKey("PrimaryParentId");
             accounts.HasOne(TABLE, null).WithMany().HasForeignKey("SecondaryParentId");

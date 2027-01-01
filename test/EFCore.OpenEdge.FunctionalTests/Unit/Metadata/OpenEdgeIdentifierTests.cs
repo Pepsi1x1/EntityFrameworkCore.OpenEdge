@@ -9,6 +9,22 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Metadata
     /// <summary>Verifies truncation when several generated identifiers share the same prefix.</summary>
     public sealed class OpenEdgeIdentifierTests
     {
+        /// <summary>Long logical names share a prefix and cannot displace a configured physical name.</summary>
+        [Fact]
+        public void GeneratedIndexNamesRespectExplicitNamesAndTheIdentifierLimit()
+        {
+            using LongIdentifierContext context = new LongIdentifierContext();
+            IEntityType type = context.Model.FindEntityType(LongIdentifierContext.TABLE);
+            string prefix = LongIdentifierContext.PREFIX;
+            IIndex[] indexes = type.GetIndexes()
+                .Where(index => index.Name?.StartsWith(prefix, StringComparison.Ordinal) == true)
+                .ToArray();
+            string[] names = indexes.Select(index => index.GetDatabaseName()).ToArray();
+            Assert.Equal(3, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            Assert.All(names, name => Assert.InRange(name.Length, 1, 32));
+            Assert.Equal(prefix[..30] + "_1", indexes.Single(index => index.Name == prefix + "LocalIndex").GetDatabaseName());
+        }
+
         /// <summary>Both self references need separate constraints on the same table.</summary>
         [Fact]
         public void TruncatedSelfReferencesGetSeparateConstraintNames()

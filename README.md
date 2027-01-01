@@ -153,6 +153,23 @@ For a change to one path within a mapped JSON document, the provider reads the s
 
 Keep EF’s automatic transactions enabled or start an explicit transaction when saving partial JSON changes. This support applies to tracked writes. Queries that need server-side JSON path extraction and bulk JSON updates have separate translation requirements.
 
+### Indexing JSON documents
+
+OpenEdge cannot index a CLOB. Indexing a JSON complex property selects a default width of `VARCHAR(255)` when no container column type is configured. The width applies to the complete serialized document, including property names and escaping. The provider rejects oversized documents before binding them to ODBC.
+
+For longer documents, set an explicit width within the database's index key limit. Check the serialized lengths of existing rows before applying a migration.
+
+```csharp
+modelBuilder.Entity<Ticket>(entity =>
+{
+    var details = entity.ComplexProperty(ticket => ticket.Details).ToJson();
+    details.Metadata.ComplexType.SetContainerColumnType("varchar(512)");
+    entity.HasIndex(ticket => ticket.Details);
+});
+```
+
+EF maps an index on a JSON member to the complete container column. It cannot accelerate a JSON path lookup or enforce uniqueness for that member. OpenEdge rejects unique member indexes. To retain CLOB storage, omit indexes on the JSON property and its members and leave the column type unset.
+
 ### Querying fields in bounded JSON documents (experimental)
 
 OpenEdge stores JSON in a CLOB by default. The lookup function cannot accept a CLOB. For scalar path queries and queries over JSON collections, use a bounded `VARCHAR` column and install the optional Java lookup function in the table's schema. This requires a Java-enabled SQL broker and permission to create functions.

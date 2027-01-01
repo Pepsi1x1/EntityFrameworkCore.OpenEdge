@@ -12,6 +12,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
         internal const int VARCHAR_MAX_SIZE = 31995;
+        internal const int DEFAULT_INDEX_SIZE = 255;
         internal const int LOB_MAX_SIZE = 1073741823;
 
         /**
@@ -242,7 +243,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             // LOBs cannot back a primary key or index in OpenEdge.
             if (clrType == typeof(byte[]) && storeTypeName == null && (mappingInfo.Size is > 0 || mappingInfo.IsKeyOrIndex))
             {
-                int length = mappingInfo.Size ?? 255;
+                int length = mappingInfo.Size ?? DEFAULT_INDEX_SIZE;
                 return length > VARCHAR_MAX_SIZE
                     ? new OpenEdgeBinaryTypeMapping($"blob({length})", length)
                     : new OpenEdgeBinaryTypeMapping($"varbinary({length})", length);
@@ -312,7 +313,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     var isAnsi = mappingInfo.IsUnicode == false;
                     var isFixedLength = mappingInfo.IsFixedLength == true;
                     var baseName = (isFixedLength ? "CHAR" : "VARCHAR");
-                    int size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? 255 : isFixedLength ? 2000 : VARCHAR_MAX_SIZE);
+                    int size = mappingInfo.Size ?? (mappingInfo.IsKeyOrIndex ? DEFAULT_INDEX_SIZE : isFixedLength ? 2000 : VARCHAR_MAX_SIZE);
                     if (size > VARCHAR_MAX_SIZE)
                     {
                         return new StringTypeMapping($"clob({size})", DbType.AnsiString, false, size);

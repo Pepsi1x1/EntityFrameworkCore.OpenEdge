@@ -19,7 +19,9 @@ namespace EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal
             OpenEdgeJoinTableConvention joins = new OpenEdgeJoinTableConvention();
             ConventionSet.AddBefore(conventions.ModelFinalizingConventions, joins, typeof(SharedTableConvention));
             conventions.Add(new OpenEdgeForeignKeyNameConvention());
+            conventions.Add(new OpenEdgeIndexNameConvention());
             conventions.Add(new OpenEdgeDeleteConvention());
+            conventions.Add(new OpenEdgeJsonIndexConvention());
             conventions.Add(new OpenEdgeConcurrencyConvention());
             conventions.Add(new OpenEdgeRowsAffectedConvention());
             return conventions;
