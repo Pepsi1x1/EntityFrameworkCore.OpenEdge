@@ -1,5 +1,3 @@
-using System;
-using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 
 namespace EntityFrameworkCore.OpenEdge.Storage;
@@ -24,7 +22,7 @@ public static class OpenEdgeJsonFunctions
     /// <returns>DDL for direct execution as command text on a Java-enabled SQL broker.</returns>
     public static string CreateSql(string schema)
     {
-        string function = QualifiedName(schema);
+        string function = OpenEdgeFunctionName.Qualify(schema, FUNCTION_NAME);
         string type = $"VARCHAR({OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE})";
         return $"""
             CREATE FUNCTION {function} (doc VARCHAR({MAX_DOCUMENT_LENGTH}), pointer {type})
@@ -40,20 +38,8 @@ public static class OpenEdgeJsonFunctions
     /// <returns>DDL for direct execution as command text.</returns>
     public static string DropSql(string schema)
     {
-        string function = QualifiedName(schema);
+        string function = OpenEdgeFunctionName.Qualify(schema, FUNCTION_NAME);
         return $"DROP FUNCTION {function}";
-    }
-
-    private static string QualifiedName(string schema)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(schema);
-        if (schema.Length > OpenEdgeIdentifier.MAX_LENGTH || schema.Contains('\0'))
-        {
-            throw new ArgumentException("The OpenEdge schema name is too long or contains a null character.", nameof(schema));
-        }
-
-        string owner = schema.Replace("\"", "\"\"", StringComparison.Ordinal);
-        return $"\"{owner}\".\"{FUNCTION_NAME}\"";
     }
 
     // The OpenEdge Java cache loads the function itself but cannot resolve a local helper

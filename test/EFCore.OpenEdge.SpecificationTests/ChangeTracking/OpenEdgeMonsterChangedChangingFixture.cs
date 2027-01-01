@@ -1,5 +1,7 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using EntityFrameworkCore.OpenEdge.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.TestModels;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace EFCore.OpenEdge.SpecificationTests.ChangeTracking;
@@ -9,6 +11,10 @@ public sealed class OpenEdgeMonsterChangedChangingFixture
     : MonsterFixupTestBase<OpenEdgeMonsterChangedChangingFixture>.MonsterFixupChangedChangingFixtureBase
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
+        => OpenEdgePhotoStorage.Configure(base.AddOptions(builder));
 
     /// <inheritdoc />
     protected override object? GetAdditionalModelCacheKey(DbContext context)
@@ -23,6 +29,8 @@ public sealed class OpenEdgeMonsterChangedChangingFixture
         // Generate only the numeric component of each composite key through the store's sequence convention.
         builder.Entity<TMessage>().Property(message => message.MessageId).ValueGeneratedOnAdd();
         builder.Entity<TProductPhoto>().Property(photo => photo.PhotoId).ValueGeneratedOnAdd();
+        builder.Entity<TProductPhoto>().Property(photo => photo.Photo).UseOpenEdgeByteAccess(8000);
+        builder.Entity<ChangedChangingMonsterContext.SupplierLogo>().Property(item => item.Logo).UseOpenEdgeByteAccess(8000);
         builder.Entity<TProductReview>().Property(review => review.ReviewId).ValueGeneratedOnAdd();
     }
 }

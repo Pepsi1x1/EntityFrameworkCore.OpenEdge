@@ -109,6 +109,19 @@ Use `DeleteBehavior.SetNull` instead to keep the dependents when all foreign key
 
 The database foreign key remains restrictive. Direct SQL and `ExecuteDelete` bypass these actions. Use separate tables with acyclic delete paths and tracked table deletes. Ownership links, stored procedure deletes and paths that revisit a table name are unsupported.
 
+### Indexed byte reads
+
+For a bounded `byte[]` property, import `EntityFrameworkCore.OpenEdge.Storage` and call
+`builder.Property(row => row.Data).UseOpenEdgeByteAccess(8000)`. This sets the column's maximum
+length in bytes and enables SQL translation of `row.Data.First()`, `row.Data.ElementAt(i)`
+and `row.Data[i]`. The index is zero-based. Values range from 0 to 255.
+
+Run the DDL returned by `OpenEdgeBinaryFunctions.CreateSql("PUB")` once as a single database
+command, substituting the table owner for `PUB`. This requires a Java-enabled SQL broker and
+permission to create a function. Use `OpenEdgeBinaryFunctions.DropSql("PUB")` to remove it.
+An out-of-range index raises a database error. Only `VARBINARY` columns of up to 31,995 bytes
+support this operation. Check existing data before changing a BLOB column to a bounded type.
+
 ### JSON mapping and tracked updates
 
 JSON now uses EF's relational formats for `TimeOnly`, explicitly configured byte collections and enums backed by `ulong`. Enum values above `Int64.MaxValue` are serialized as signed integers with the same bits. Review older documents containing large positive enum values before upgrading. Plain `ulong` and numeric SQL storage retain the unsigned range.
