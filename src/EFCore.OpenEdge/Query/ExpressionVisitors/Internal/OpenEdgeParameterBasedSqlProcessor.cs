@@ -233,7 +233,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return predicate;
                 }
 
-                return membership.Subquery == null ? membership : OpenEdgePagedApply.Rewrite(membership, sql, mappings);
+                return membership.Subquery == null
+                    ? membership
+                    : OpenEdgePagedApply.Rewrite(OpenEdgeNullMembership.UnwrapDistinct(membership), sql, mappings);
             }
 
             private SqlExpression ProcessScalar(ScalarSubqueryExpression scalar)

@@ -96,6 +96,49 @@ public sealed class OpenEdgePredicateMembershipTests
         Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
+    /// <summary>A missing optional order contributes a null status that can match a null item.</summary>
+    [Fact]
+    public void SplitsNullMembershipAcrossAnOptionalJoin()
+    {
+        using ECommerceTestContext context = CreateContext();
+        IQueryable<string> statuses = from customer in context.Customers
+                                      from order in customer.Orders.DefaultIfEmpty()
+                                      select order.Status;
+        string sql = context.Orders.Select(order => statuses.Contains(order.Status)).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("\"Status\" IS NULL", sql);
+        Assert.Equal(2, sql.Split("EXISTS (").Length - 1);
+    }
+
+    /// <summary>Membership observes the parent constraint without needing to deduplicate entities first.</summary>
+    [Fact]
+    public void KeepsTheCorrelationInScopeForDistinctMembers()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers
+            .Where(customer => customer.Orders.Distinct().Select(order => order.Id).Contains(6))
+            .ToQueryString();
+
+        Assert.DoesNotContain("DISTINCT", sql);
+        Assert.Contains("6 IN (", sql);
+        Assert.Contains("\"CustomerId\"", sql);
+    }
+
+    /// <summary>Paging after deduplication changes which values can match.</summary>
+    [Fact]
+    public void KeepsTheDistinctPageForMembership()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers
+            .Where(customer => customer.Orders.Distinct().OrderBy(order => order.Id)
+                .Take(2).Select(order => order.Id).Contains(6))
+            .ToQueryString();
+
+        Assert.Contains("DISTINCT", sql);
+        Assert.Contains("FETCH FIRST 2", sql);
+    }
+
     private static ECommerceTestContext CreateContext(bool relationalNulls = false)
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
