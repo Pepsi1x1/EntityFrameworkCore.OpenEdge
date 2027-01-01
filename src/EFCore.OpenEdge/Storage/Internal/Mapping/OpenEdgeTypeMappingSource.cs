@@ -54,7 +54,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         private readonly OpenEdgeBoolTypeMapping _boolean = new OpenEdgeBoolTypeMapping();
         private readonly ShortTypeMapping _smallint = new ShortTypeMapping("smallint", DbType.Int16);
-        private readonly IntTypeMapping _integer = new IntTypeMapping("integer", DbType.Int32);
+        private readonly OpenEdgeIntTypeMapping _integer = new OpenEdgeIntTypeMapping();
         private readonly LongTypeMapping _bigint = new LongTypeMapping("bigint");
 
         private readonly StringTypeMapping _char = new StringTypeMapping("char", DbType.String);
