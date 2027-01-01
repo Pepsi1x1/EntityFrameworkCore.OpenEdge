@@ -8,7 +8,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
-        private const int VARCHAR_MAX_SIZE = 31995;
+        internal const int VARCHAR_MAX_SIZE = 31995;
         private const int LOB_MAX_SIZE = 1073741823;
 
         /**

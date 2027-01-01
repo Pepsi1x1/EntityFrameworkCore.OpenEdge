@@ -94,6 +94,20 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.Same(result, command.Parameters[1]);
         }
 
+        /// <summary>Unsized ODBC string outputs require a buffer even without an input value.</summary>
+        [Fact]
+        public void ProvidesOutputBufferWithoutOverridingExplicitSizes()
+        {
+            using ECommerceTestContext context = CreateContext();
+            OdbcParameter first = new OdbcParameter("first", OdbcType.VarChar) { Direction = ParameterDirection.Output };
+            OdbcParameter second = new OdbcParameter("second", OdbcType.VarChar, 25) { Direction = ParameterDirection.InputOutput };
+
+            using DbCommand command = CreateCommand(context, "CALL Proc(?, ?)", first, second);
+
+            Assert.Equal(31995, command.Parameters[0].Size);
+            Assert.Equal(25, command.Parameters[1].Size);
+        }
+
         private static DbCommand CreateCommand(DbContext context, string sql, params object[] parameters)
         {
             IRawSqlCommandBuilder builder = context.GetService<IRawSqlCommandBuilder>();

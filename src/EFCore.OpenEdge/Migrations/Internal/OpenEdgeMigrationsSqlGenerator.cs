@@ -146,10 +146,23 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
         {
             string type = operation.ColumnType ?? base.GetColumnType(schema, table, name, operation, model);
             string baseType = type.Split('(', 2)[0].TrimEnd().ToUpperInvariant();
-            if (operation.IsNullable && baseType is "CLOB" or "BLOB" or "LVARCHAR" or "LVARBINARY"
-                && operation.ComputedColumnSql == null && operation.Collation == null)
+            if (operation.IsStored != false && baseType is "INTEGER" or "INT"
+                && int.TryParse(operation.ComputedColumnSql, NumberStyles.Integer, CultureInfo.InvariantCulture, out int constant))
             {
-                // The explicit NULL modifier is invalid for long columns. They are nullable by default.
+                // A constant integer expression has no row dependencies. The default supplies
+                // its value on insert and the constraint also enforces it on direct SQL updates.
+                string column = this.Sql.DelimitIdentifier(name);
+                string literal = constant.ToString(CultureInfo.InvariantCulture);
+                builder.Append($"{column} {type} NOT NULL DEFAULT {literal} CHECK ({column} = {literal})");
+                return;
+            }
+
+            bool implicitNull = baseType is "CLOB" or "BLOB" or "LVARCHAR" or "LVARBINARY"
+                || operation.DefaultValue != null || operation.DefaultValueSql != null;
+            if (operation.IsNullable && implicitNull && operation.ComputedColumnSql == null && operation.Collation == null)
+            {
+                // NULL conflicts with a DEFAULT clause and is invalid on long columns.
+                // Both forms are nullable by default.
                 string column = this.Sql.DelimitIdentifier(name);
                 builder.Append(column).Append(" ").Append(type);
                 this.DefaultValue(operation.DefaultValue, operation.DefaultValueSql, type, builder);

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.Text;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal
 {
@@ -13,6 +14,18 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
     {
         internal static void Bind(DbCommand command)
         {
+            foreach (DbParameter parameter in command.Parameters)
+            {
+                // ODBC needs an output buffer even when the input value is NULL. Keep
+                // explicit sizes supplied by the caller or the underlying type mapping.
+                if (parameter.Direction is ParameterDirection.Output or ParameterDirection.InputOutput
+                    && parameter.Size == 0
+                    && parameter.DbType is DbType.String or DbType.AnsiString or DbType.StringFixedLength or DbType.AnsiStringFixedLength)
+                {
+                    parameter.Size = OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE;
+                }
+            }
+
             string sql = command.CommandText;
             if (command.CommandType != CommandType.Text || command.Parameters.Count == 0 || !sql.Contains('@'))
             {

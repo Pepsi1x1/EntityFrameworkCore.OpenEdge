@@ -28,6 +28,8 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
                 account.Entries.Add(new AccountEntry { Line = 2 });
                 context.Add(account);
                 await context.SaveChangesAsync();
+                Assert.Equal(7, account.Kind);
+                Assert.Equal("Active", account.Status);
                 context.ChangeTracker.Clear();
 
                 Account loaded = await context.Set<Account>().SingleAsync();
@@ -62,6 +64,8 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
         {
             public int Id { get; set; }
             public string Name { get; set; }
+            public string Status { get; set; }
+            public int Kind { get; set; }
             public List<AccountEntry> Entries { get; } = [];
         }
 
@@ -79,6 +83,8 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
                 {
                     account.ToTable("ACCOUNT_TEST_PROVIDER", "PUB");
                     account.Property(value => value.Id).ValueGeneratedNever();
+                    account.Property(value => value.Kind).HasComputedColumnSql("7");
+                    account.Property(value => value.Status).IsRequired(false).HasDefaultValue("Active");
                     account.OwnsMany(value => value.Entries, entries =>
                     {
                         entries.ToTable("ENTRY_TEST_PROVIDER", "PUB");
