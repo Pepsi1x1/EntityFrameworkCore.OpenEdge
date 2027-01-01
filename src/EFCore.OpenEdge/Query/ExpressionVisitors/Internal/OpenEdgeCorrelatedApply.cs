@@ -299,7 +299,7 @@ internal static class OpenEdgeCorrelatedApply
             && (equal.Left is ColumnExpression left && left.TableAlias == alias && left.Name == name && IsLocal(equal.Right, parents)
                 || equal.Right is ColumnExpression right && right.TableAlias == alias && right.Name == name && IsLocal(equal.Left, parents)));
 
-    private static SqlBinaryExpression? Equality(SqlExpression term, ISqlExpressionFactory sql)
+    internal static SqlBinaryExpression? Equality(SqlExpression term, ISqlExpressionFactory sql)
     {
         SqlExpression? compensation = null;
         if (term is SqlBinaryExpression { OperatorType: ExpressionType.OrElse } disjunction)

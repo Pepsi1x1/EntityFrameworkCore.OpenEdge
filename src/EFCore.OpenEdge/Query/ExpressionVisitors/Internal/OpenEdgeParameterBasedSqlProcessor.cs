@@ -165,6 +165,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeJsonOrdinals.Rewrite(select, sql);
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 select = OpenEdgeCorrelatedApply.Rewrite(select, sql);
+                select = OpenEdgeUnionPredicate.Rewrite(select, sql);
                 select = OpenEdgeNestedAggregate.Rewrite(select, sql);
                 select = OpenEdgeGroupedKey.Rewrite(select);
                 foreach (ProjectionExpression projection in select.Projection)
