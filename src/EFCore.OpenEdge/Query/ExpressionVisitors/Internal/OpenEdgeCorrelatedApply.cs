@@ -30,7 +30,20 @@ internal static class OpenEdgeCorrelatedApply
                 break;
             }
 
-            if (source is OuterApplyExpression or CrossApplyExpression && table is SelectExpression
+            if (source is OuterApplyExpression or CrossApplyExpression && table is UnionExpression union
+                && OpenEdgeScalarCorrelation.ExtractUnion(union, select, sql, allowExtraColumn: true) is { } partition
+                && IsLocal(partition.Predicate, new HashSet<string>(parents, parents.Comparer) { union.Alias }))
+            {
+                // Each added equality key is constant within a parent's rows.
+                // Keep it in both arms so UNION removes duplicates per parent.
+                TableExpressionBase[] tables = [.. select.Tables];
+                tables[index] = source is OuterApplyExpression
+                    ? new LeftJoinExpression(partition.Rows, partition.Predicate)
+                    : new InnerJoinExpression(partition.Rows, partition.Predicate);
+                select = select.Update(tables, select.Predicate, select.GroupBy, select.Having,
+                    select.Projection, select.Orderings, select.Offset, select.Limit);
+            }
+            else if (source is OuterApplyExpression or CrossApplyExpression && table is SelectExpression
                 {
                     Tables: [{ Alias: { } child } first, ..],
                     Limit: null, Offset: null, Having: null, Orderings.Count: 0

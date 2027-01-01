@@ -284,6 +284,47 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Contains("\"Id\" > 1", sql);
     }
 
+    /// <summary>Duplicate elimination belongs to one customer, including customers without orders.</summary>
+    [Fact]
+    public void PartitionsBothSidesOfACollectionUnion()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Statuses = context.Orders.Where(order => order.CustomerId == customer.Id && order.Id > 1)
+                .Select(order => order.Status)
+                .Union(context.Orders.Where(order => order.CustomerId == customer.Id && order.Id < 10)
+                    .Select(order => order.Status)).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("UNION", sql);
+        Assert.DoesNotContain("UNION ALL", sql);
+        Assert.Contains("\"Id\" > 1", sql);
+        Assert.Contains("\"Id\" < 10", sql);
+        Assert.Equal(2, sql.Split("\"CustomerId\" AS \"oe_correlation\"").Length - 1);
+        Assert.Matches("ON \"\\w+\"[.]\"oe_correlation\" = \"\\w+\"[.]\"Id\"", sql);
+    }
+
+    /// <summary>A range can match several keys and projecting them would change UNION semantics.</summary>
+    [Fact]
+    public void DoesNotPartitionAUnionOnARange()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Statuses = context.Orders.Where(order => order.CustomerId == customer.Id).Select(order => order.Status)
+                .Union(context.Orders.Where(order => order.CustomerId < customer.Id)
+                    .Select(order => order.Status)).ToList()
+        }).ToQueryString();
+
+        Assert.Contains("UNION", sql);
+        Assert.DoesNotContain("oe_correlation", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()

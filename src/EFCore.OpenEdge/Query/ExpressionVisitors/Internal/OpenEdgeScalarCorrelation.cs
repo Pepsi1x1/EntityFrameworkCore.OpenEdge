@@ -49,7 +49,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SqlExpression correlation;
             if (subquery.Tables is [SelectExpression { Alias: { } alias } derived])
             {
-                Branch? branch = this.Extract(derived, this._scope, alias, allowExtraColumn: false);
+                Branch? branch = Extract(derived, this._scope, alias, sql, allowExtraColumn: false);
                 if (branch == null)
                 {
                     return result;
@@ -58,20 +58,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 tables = [branch.Query];
                 correlation = branch.Correlation;
             }
-            else if (subquery.Tables is [UnionExpression union]
-                && union.Source1.Projection.Count == union.Source2.Projection.Count)
+            else if (subquery.Tables is [UnionExpression union])
             {
-                // Both operands must filter on the same enclosing values at the same
-                // output positions. New key columns are safe for UNION ALL only.
-                Branch? first = this.Extract(union.Source1, this._scope, union.Alias, !union.IsDistinct);
-                Branch? second = this.Extract(union.Source2, this._scope, union.Alias, !union.IsDistinct);
-                if (first == null || second == null || !first.Positions.SequenceEqual(second.Positions)
-                    || !first.Correlation.Equals(second.Correlation))
+                if (ExtractUnion(union, this._scope, sql, allowExtraColumn: !union.IsDistinct) is not { } partition)
                 {
                     return result;
                 }
 
-                if (first.Query.Predicate == null && second.Query.Predicate == null
+                if (partition.Rows.Source1.Predicate == null && partition.Rows.Source2.Predicate == null
                     && OpenEdgeSelfUnionCount.CanCollapse(subquery, union))
                 {
                     SelectExpression direct = subquery.Update(union.Source1.Tables, union.Source1.Predicate,
@@ -79,8 +73,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return scalar.Update(direct);
                 }
 
-                tables = [union.Update(first.Query, second.Query)];
-                correlation = first.Correlation;
+                tables = [partition.Rows];
+                correlation = partition.Predicate;
             }
             else if (subquery.Tables is
                 [TableExpression source, InnerJoinExpression { Table: SelectExpression { Alias: { } name } joined } join]
@@ -88,7 +82,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 // Moving a joined source's filter into WHERE is valid for an inner
                 // join. A left join would lose the null-extended rows.
-                Branch? branch = this.Extract(joined, this._scope, name, allowExtraColumn: true);
+                Branch? branch = Extract(joined, this._scope, name, sql, allowExtraColumn: true);
                 if (branch == null)
                 {
                     return result;
@@ -109,7 +103,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             return scalar.Update(updated);
         }
 
-        private Branch? Extract(SelectExpression branch, SelectExpression parent, string alias, bool allowExtraColumn)
+        internal static (UnionExpression Rows, SqlExpression Predicate)? ExtractUnion(UnionExpression union,
+            SelectExpression parent, ISqlExpressionFactory sql, bool allowExtraColumn)
+        {
+            if (union.Source1.Projection.Count != union.Source2.Projection.Count)
+            {
+                return null;
+            }
+
+            // Both operands must bind the same parent values at the same output
+            // positions. In particular, additions must not shift an existing key.
+            Branch? first = Extract(union.Source1, parent, union.Alias, sql, allowExtraColumn);
+            Branch? second = Extract(union.Source2, parent, union.Alias, sql, allowExtraColumn);
+            if (first == null || second == null || !first.Positions.SequenceEqual(second.Positions)
+                || !first.Correlation.Equals(second.Correlation))
+            {
+                return null;
+            }
+
+            return (union.Update(first.Query, second.Query), first.Correlation);
+        }
+
+        private static Branch? Extract(SelectExpression branch, SelectExpression parent, string alias,
+            ISqlExpressionFactory sql, bool allowExtraColumn)
         {
             if (branch.Tables is not [TableExpression table] || branch.Predicate == null
                 || branch.GroupBy.Count != 0 || branch.Having != null || branch.Orderings.Count != 0
