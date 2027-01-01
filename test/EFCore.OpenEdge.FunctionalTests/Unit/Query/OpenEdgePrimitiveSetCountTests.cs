@@ -190,6 +190,70 @@ public sealed class OpenEdgePrimitiveSetCountTests
         Assert.DoesNotContain("LOCATE(", sql);
     }
 
+    /// <summary>Skip may cut through a group of equal values in either sort direction.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CountsTheLastRankOfEachSortedValue(bool ascending)
+    {
+        using SetContext context = new SetContext();
+        int[] values = [10, 111, 111];
+        IQueryable<Sample> samples = context.Set<Sample>();
+        string sql = ascending
+            ? samples.Where(row => values.Skip(1).Union(row.Readings.OrderBy(value => value).Skip(1)
+                .Distinct().OrderByDescending(value => value).Take(20)).Count() == 3).ToQueryString()
+            : samples.Where(row => row.Readings.OrderByDescending(value => value).Skip(1)
+                .Distinct().OrderBy(value => value).Take(20).Union(values.Skip(1)).Count() > 3).ToQueryString();
+
+        Assert.Contains(ascending ? "'@A/'" : "'@D/'", sql);
+        Assert.Contains("LOCATE(", sql);
+        Assert.Equal(2, sql.Split("GREATEST(1, INSTR(").Length - 1);
+        Assert.Contains("GROUP BY", sql);
+        Assert.Contains("111", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("FETCH FIRST", sql);
+        Assert.DoesNotMatch(@"\bUNION\b(?!\s+ALL\b)", sql);
+    }
+
+    /// <summary>A comparison at the page limit can distinguish that limit from the full set.</summary>
+    [Fact]
+    public void RetainsAnObservableLimit()
+    {
+        using SetContext context = new SetContext();
+        int[] values = [11, 111];
+        string sql = context.Set<Sample>().Where(row => values.Union(row.Readings.OrderBy(value => value)
+            .Skip(1).Distinct().OrderByDescending(value => value).Take(3)).Count() == 3).ToQueryString();
+
+        Assert.Contains("FETCH FIRST 3", sql);
+        Assert.DoesNotContain("'@A/'", sql);
+    }
+
+    /// <summary>Taking duplicate rows before DISTINCT does not guarantee enough distinct values.</summary>
+    [Fact]
+    public void RetainsALimitWithoutDistinct()
+    {
+        using SetContext context = new SetContext();
+        int[] values = [11, 111];
+        string sql = context.Set<Sample>().Where(row => values.Union(row.Readings.OrderBy(value => value)
+            .Skip(1).OrderByDescending(value => value).Take(20)).Count() == 3).ToQueryString();
+
+        Assert.Contains("FETCH FIRST 20", sql);
+        Assert.DoesNotContain("'@A/'", sql);
+    }
+
+    /// <summary>Nullable set elements must not use non-null integer membership comparisons.</summary>
+    [Fact]
+    public void PreservesNullableOrderedSets()
+    {
+        using SetContext context = new SetContext();
+        int?[] values = [11, null];
+        string sql = context.Set<Sample>().Where(row => values.Union(row.Optional.OrderBy(value => value)
+            .Skip(1).Distinct().OrderByDescending(value => value).Take(20)).Count() == 3).ToQueryString();
+
+        Assert.Contains("FETCH FIRST 20", sql);
+        Assert.DoesNotContain("'@A/'", sql);
+    }
+
     private sealed class SetContext : DbContext
     {
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)

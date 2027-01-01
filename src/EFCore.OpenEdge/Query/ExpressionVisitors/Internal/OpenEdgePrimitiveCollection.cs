@@ -361,7 +361,11 @@ internal static class OpenEdgePrimitiveCollection
     }
 
     internal static SqlExpression? FirstOccurrence(ColumnExpression document, ColumnExpression ordinal,
-        ISqlExpressionFactory sql, SqlConstantExpression? offset = null)
+        ISqlExpressionFactory sql)
+        => DistinctPosition(document, ordinal, sql, null, last: false);
+
+    internal static SqlExpression? DistinctPosition(ColumnExpression document, ColumnExpression ordinal,
+        ISqlExpressionFactory sql, SqlConstantExpression? offset, bool last)
     {
         if (document.TypeMapping is not { } mapping || !IsBoundedArray(document) || !IsScalarArray(mapping))
         {
@@ -376,7 +380,20 @@ internal static class OpenEdgePrimitiveCollection
         SqlExpression span = sql.Add(sql.Subtract(end, start), sql.Constant(1));
         // OpenEdge can evaluate this expression before testing the array bound.
         SqlExpression size = sql.Function("GREATEST", [sql.Constant(0), span], true, [false, true], typeof(int));
-        SqlExpression token = sql.Function("SUBSTRING", [list, start, size], true, [true, true, true], typeof(string));
+        // INSTR returns zero for a missing delimiter. SUBSTRING still requires
+        // a positive start if OpenEdge evaluates it before the rank predicate.
+        SqlExpression safeStart = sql.Function("GREATEST", [sql.Constant(1), start], true, [false, true], typeof(int));
+        SqlExpression token = sql.Function("SUBSTRING", [list, safeStart, size], true, [true, true, true], typeof(string));
+        if (last)
+        {
+            // Start at the trailing comma, which is also the next token's
+            // leading comma. Adjacent equal values must match here too.
+            SqlExpression from = sql.Function("GREATEST", [sql.Constant(1), end], true, [false, true], typeof(int));
+            SqlExpression suffix = sql.Function("SUBSTRING", [list, from], true, [true, true], typeof(string));
+            SqlExpression next = sql.Function("LOCATE", [token, suffix], true, [true, true], typeof(int));
+            return sql.Equal(next, sql.Constant(0));
+        }
+
         if (offset is { Value: int and > 0 })
         {
             // A duplicate that appeared only before Skip is new within the

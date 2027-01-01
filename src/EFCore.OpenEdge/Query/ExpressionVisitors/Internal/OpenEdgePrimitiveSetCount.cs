@@ -10,8 +10,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Counts sets over a correlated array without referencing its owner through a derived table.</summary>
 internal static class OpenEdgePrimitiveSetCount
 {
-    internal static SqlExpression? Translate(ScalarSubqueryExpression aggregate, ISqlExpressionFactory sql,
+    internal static SqlExpression? Translate(SqlBinaryExpression comparison, ISqlExpressionFactory sql,
         ExpressionVisitor visitor)
+    {
+        if (comparison.OperatorType is not (ExpressionType.Equal or ExpressionType.NotEqual or ExpressionType.LessThan
+            or ExpressionType.LessThanOrEqual or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual))
+        {
+            return null;
+        }
+
+        bool reversed = comparison.Right is ScalarSubqueryExpression;
+        if ((reversed ? comparison.Left : comparison.Right) is not SqlConstantExpression
+                { Value: int and >= 0, TypeMapping.Converter: null } bound
+            || (reversed ? comparison.Right : comparison.Left) is not ScalarSubqueryExpression
+                { Subquery: { Tables: [UnionExpression { IsDistinct: true }], Predicate: null } } count
+            || Translate(count, sql, visitor, (int)bound.Value) is not { } reduced)
+        {
+            return null;
+        }
+
+        return reversed ? comparison.Update(bound, reduced) : comparison.Update(reduced, bound);
+    }
+
+    internal static SqlExpression? Translate(ScalarSubqueryExpression aggregate, ISqlExpressionFactory sql,
+        ExpressionVisitor visitor, int? threshold = null)
     {
         SelectExpression query = aggregate.Subquery;
         if (!IsSimple(query) || query.Projection is not [{ Expression: SqlFunctionExpression
@@ -30,8 +52,8 @@ internal static class OpenEdgePrimitiveSetCount
             return null;
         }
 
-        SelectExpression left = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source1) : operation.Source1;
-        SelectExpression right = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source2) : operation.Source2;
+        SelectExpression left = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source1, threshold) : operation.Source1;
+        SelectExpression right = operation.IsDistinct ? OpenEdgePrimitiveSetPage.Unwrap(operation.Source2, threshold) : operation.Source2;
         bool arrayFirst = left.Tables is [FromSqlExpression];
         SelectExpression array = arrayFirst ? left : right;
         SelectExpression independent = arrayFirst ? right : left;
@@ -60,13 +82,35 @@ internal static class OpenEdgePrimitiveSetCount
             || !IsElementFilter(predicate, ordinal, item)
             || independent.Projection is not [{ Expression: ColumnExpression key }]
             || key.TableAlias != values.Alias || key.Type != typeof(int) || key.TypeMapping?.Converter != null
-            || ReadValues(values, key, visitor) is not { } items
-            || OpenEdgePrimitiveCollection.FirstOccurrence(document, ordinal, sql, array.Offset as SqlConstantExpression) is not { } first)
+            || ReadValues(values, key, visitor) is not { } items)
         {
             return null;
         }
 
-        predicate = OpenEdgePrimitiveSetPage.Restrict(array, ordinal, predicate, sql);
+        bool ordered = array.Orderings is [{ Expression: JsonScalarExpression }];
+        if (OpenEdgePrimitiveCollection.DistinctPosition(document, ordinal, sql, array.Offset as SqlConstantExpression,
+            last: ordered) is not { } uniquePosition)
+        {
+            return null;
+        }
+
+        if (ordered)
+        {
+            // The last copy has the greatest stable rank among equal values.
+            // Exactly that copy survives if any copy is left after the skip.
+            if (visitor.Visit(array) is not SelectExpression { Predicate: { } range } page
+                || OpenEdgePrimitiveArrayRank.Translate(page, range, positions.Alias, name, sql) is not { } ranked)
+            {
+                return null;
+            }
+
+            predicate = ranked;
+        }
+        else
+        {
+            predicate = OpenEdgePrimitiveSetPage.Restrict(array, ordinal, predicate, sql);
+        }
+
         SqlExpression? valuesFilter = null;
         if (query.Predicate != null)
         {
@@ -86,7 +130,7 @@ internal static class OpenEdgePrimitiveSetCount
         SqlExpression membership = sql.In(item, items);
         bool onlyArray = operation is UnionExpression || operation is ExceptExpression && arrayFirst;
         SqlExpression match = onlyArray ? sql.Not(membership) : membership;
-        predicate = sql.AndAlso(sql.AndAlso(predicate, first), match);
+        predicate = sql.AndAlso(sql.AndAlso(predicate, uniquePosition), match);
         SqlExpression arrayCount = CountRows(query, array, predicate);
         if (operation is IntersectExpression || operation is ExceptExpression && arrayFirst)
         {

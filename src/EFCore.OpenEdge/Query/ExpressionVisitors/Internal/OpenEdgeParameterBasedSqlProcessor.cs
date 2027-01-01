@@ -144,6 +144,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     return this.Visit(inlineResult);
                 }
 
+                if (node is SqlBinaryExpression setComparison
+                    && OpenEdgePrimitiveSetCount.Translate(setComparison, sql, this) is { } reduced)
+                {
+                    return this.Visit(reduced);
+                }
+
                 if (node is ScalarSubqueryExpression setAggregate
                     && OpenEdgePrimitiveSetCount.Translate(setAggregate, sql, this) is { } setCount)
                 {

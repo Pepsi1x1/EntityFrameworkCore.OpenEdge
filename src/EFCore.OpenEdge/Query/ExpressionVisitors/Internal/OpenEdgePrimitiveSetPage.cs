@@ -11,8 +11,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Recognizes an ordered page that EF has wrapped as one side of a set operation.</summary>
 internal static class OpenEdgePrimitiveSetPage
 {
-    internal static SelectExpression Unwrap(SelectExpression source)
+    internal static SelectExpression Unwrap(SelectExpression source, int? threshold)
     {
+        // Only unwrap a projection. An additional page or aggregation in this
+        // outer select can remove values independently of the inner page.
+        if (source.Limit != null || source.Offset != null || source.GroupBy.Count != 0 || source.Having != null)
+        {
+            return source;
+        }
+
+        if (OrderedSkip(source, threshold) is { } ordered)
+        {
+            return ordered;
+        }
+
         if (source is not
             {
                 Predicate: null, Projection: [{ Expression: ColumnExpression reference }],
@@ -68,6 +80,44 @@ internal static class OpenEdgePrimitiveSetPage
         ValuesExpression subset = values.Update(slice);
         return source.Update([subset], null, [], null, [projection], [], null, null);
     }
+
+    private static SelectExpression? OrderedSkip(SelectExpression source, int? threshold)
+    {
+        if (Forwarded(source) is not { } page)
+        {
+            return null;
+        }
+
+        // For a count compared to m, taking k > m distinct values before
+        // UNION cannot affect the comparison. Either the limit removed nothing
+        // or both the limited union and the full union have more than m rows.
+        if (threshold is int bound && page is
+            {
+                Limit: SqlConstantExpression { Value: int take }, Offset: null, IsDistinct: false,
+                Orderings: [OrderingExpression order]
+            } && take > bound && order.Expression.Equals(page.Projection[0].Expression)
+            && Forwarded(page) is { IsDistinct: true, Limit: null, Offset: null, Orderings.Count: 0 } distinct
+            && Forwarded(distinct) is { } sorted)
+        {
+            page = sorted;
+        }
+
+        return page is
+        {
+            Tables: [FromSqlExpression], IsDistinct: false, GroupBy.Count: 0, Having: null,
+            Limit: null, Offset: SqlConstantExpression { Value: int },
+            Predicate: SqlBinaryExpression { OperatorType: ExpressionType.LessThan },
+            Orderings: [{ Expression: JsonScalarExpression key }]
+        } && key.Equals(page.Projection[0].Expression) ? page : null;
+    }
+
+    private static SelectExpression? Forwarded(SelectExpression source)
+        => source is
+        {
+            Predicate: null, GroupBy.Count: 0, Having: null,
+            Tables: [SelectExpression { Alias: { } alias, Projection: [ProjectionExpression value] } child],
+            Projection: [{ Expression: ColumnExpression reference }]
+        } && reference.TableAlias == alias && reference.Name == value.Alias ? child : null;
 
     internal static SqlExpression Restrict(SelectExpression page, ColumnExpression ordinal, SqlExpression predicate,
         ISqlExpressionFactory sql)
