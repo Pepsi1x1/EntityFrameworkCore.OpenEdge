@@ -4,9 +4,15 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace EFCore.OpenEdge.SpecificationTests.Migrations;
 
 /// <summary>Applies and re-scaffolds EF Core's relational migration scenarios.</summary>
-public sealed class MigrationsOpenEdgeTest(OpenEdgeMigrationsFixture fixture)
-    : MigrationsTestBase<OpenEdgeMigrationsFixture>(fixture)
+public sealed class MigrationsOpenEdgeTest : MigrationsTestBase<OpenEdgeMigrationsFixture>
 {
+    /// <summary>Starts a new command baseline for each migration while retaining the shared store.</summary>
+    public MigrationsOpenEdgeTest(OpenEdgeMigrationsFixture fixture)
+        : base(fixture)
+    {
+        fixture.TestSqlLoggerFactory.Clear();
+    }
+
     protected override string NonDefaultCollation => "I";
 
     /// <inheritdoc />
