@@ -1,8 +1,10 @@
 #nullable enable
 
 using System;
+using System.Data;
 using System.Linq.Expressions;
 using System.Text;
+using EntityFrameworkCore.OpenEdge.Extensions;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Query;
@@ -122,15 +124,23 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 OpenEdgeLargeObject.EnsureComparable(binary.Right.TypeMapping);
             }
 
-            Type type = binary.Type;
-            if ((type != typeof(int) && type != typeof(long))
-                || binary.OperatorType is not (ExpressionType.Modulo or ExpressionType.Divide))
+            if (binary.OperatorType is not (ExpressionType.Modulo or ExpressionType.Divide) || !binary.Type.IsInteger())
+            {
+                return base.VisitSqlBinary(binary);
+            }
+
+            // Char is stored as text and UInt64 as DECIMAL. MOD on that decimal
+            // can lose precision and a scale-zero cast rounds instead of truncating.
+            Type type = binary.Type.UnwrapNullableType();
+            RelationalTypeMapping mapping = this._typeMappingSource.GetMapping(type);
+            if (mapping.DbType is not (DbType.Int16 or DbType.Int32 or DbType.Int64))
             {
                 return base.VisitSqlBinary(binary);
             }
 
             // OpenEdge divides integers as DECIMAL and implements integer remainder as
-            // MOD, returning BIGINT. Restore C#'s truncation and the original result type.
+            // MOD, returning BIGINT. Use the mapped width for unsigned results,
+            // including BIGINT for UInt32, before the reader applies its converter.
             base.Sql.Append("CAST(");
             if (binary.OperatorType == ExpressionType.Modulo)
             {
@@ -145,7 +155,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 base.VisitSqlBinary(binary);
             }
 
-            base.Sql.Append(type == typeof(int) ? " AS INT)" : " AS BIGINT)");
+            string storeType = type == typeof(int) ? "INT" : mapping.StoreType.ToUpperInvariant();
+            base.Sql.Append(" AS ").Append(storeType).Append(")");
             return binary;
         }
 
