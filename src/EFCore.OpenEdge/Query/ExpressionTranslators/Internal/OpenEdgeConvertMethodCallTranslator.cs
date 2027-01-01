@@ -25,7 +25,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             if (instance != null && method.Name == nameof(object.ToString) && arguments.Count == 0
                 && !instance.Type.IsEnum && IsNumeric(instance.Type))
             {
-                return sql.Convert(instance, typeof(string));
+                // Optional navigations and empty scalar queries can make an
+                // otherwise non-nullable numeric expression NULL on the server.
+                return sql.Coalesce(sql.Convert(instance, typeof(string)), sql.Constant(string.Empty));
             }
 
             if (instance != null || arguments.Count != 1)

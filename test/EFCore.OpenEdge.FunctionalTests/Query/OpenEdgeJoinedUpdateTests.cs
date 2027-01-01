@@ -8,6 +8,42 @@ namespace EFCore.OpenEdge.FunctionalTests.Query;
 /// <summary>Checks that bulk updates match target rows without copying values from unrelated rows.</summary>
 public sealed class OpenEdgeJoinedUpdateTests : ECommerceTestBase
 {
+    /// <summary>An empty independent source must leave the target values unchanged.</summary>
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(1000, 0)]
+    public void CopiesOneSelectedValueOnlyWhenTheSourceExists(int sourceId, int expectedCount)
+    {
+        using ECommerceTestContext context = base.CreateContext();
+        int affected = context.Customers.Where(customer => customer.Id == 2 || customer.Id == 3)
+            .SelectMany(customer => context.Customers.Where(source => source.Id == sourceId),
+                (customer, source) => new { Target = customer, Source = source })
+            .ExecuteUpdate(setters => setters.SetProperty(pair => pair.Target.Age, pair => pair.Source.Age));
+
+        int[] ages = context.Customers.Where(customer => customer.Id <= 3)
+            .OrderBy(customer => customer.Id).Select(customer => customer.Age).ToArray();
+        Assert.Equal(expectedCount, affected);
+        Assert.Equal(expectedCount == 0 ? new[] { 30, 25, 35 } : new[] { 30, 30, 30 }, ages);
+    }
+
+    /// <summary>A correlated aggregate must be evaluated for each target, including an empty group.</summary>
+    [Fact]
+    public void AssignsCorrelatedOrderCounts()
+    {
+        using ECommerceTestContext context = base.CreateContext();
+        int[] expected = Enumerable.Range(1, 10)
+            .Select(id => context.Orders.Count(order => order.CustomerId == id)).ToArray();
+        Assert.Contains(0, expected);
+        Assert.Contains(expected, count => count > 0);
+
+        int affected = context.Customers.ExecuteUpdate(setters => setters.SetProperty(
+            customer => customer.Age, customer => context.Orders.Count(order => order.CustomerId == customer.Id)));
+
+        int[] actual = context.Customers.OrderBy(customer => customer.Id).Select(customer => customer.Age).ToArray();
+        Assert.Equal(10, affected);
+        Assert.Equal(expected, actual);
+    }
+
     /// <summary>The target may be between two other sources in the join sequence.</summary>
     [Fact]
     public void UpdatesOnlyMatchingRowsOfAnIntermediateTable()

@@ -15,6 +15,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
     {
         internal static UpdateExpression Rewrite(UpdateExpression update, ISqlExpressionFactory sql)
         {
+            update = OpenEdgeScalarAssignment.Rewrite(update, sql);
             SelectExpression select = update.SelectExpression;
             if (select.Tables.Count < 2 || select.Tables[0] is not TableExpression first
                 || select.IsDistinct || select.GroupBy.Count != 0 || select.Having != null
@@ -69,6 +70,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             foreach (ColumnValueSetter setter in update.ColumnValueSetters)
             {
                 SqlExpression? value = BindToTarget(setter.Value, alias, page);
+                if (value == null && setter.Value is ColumnExpression column
+                    && sources is [SelectExpression joined] && column.TableAlias == joined.Alias
+                    && IsSingleRow(joined))
+                {
+                    // A filtered source can return no rows. The EXISTS below
+                    // must still guard the write independently of this lookup.
+                    ProjectionExpression projection = new ProjectionExpression(column, string.Empty);
+                    SelectExpression lookup = select.Update(sources, match, [], null, [projection], [], null, null);
+                    value = new ScalarSubqueryExpression(lookup);
+                }
+
                 if (value == null)
                 {
                     return update;
@@ -82,6 +94,26 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression target = select.Update([update.Table], predicate, [], null, [], [], null, null);
             return update.Update(target, setters);
         }
+
+        private static bool IsSingleRow(SelectExpression select)
+            => select.Limit is SqlConstantExpression { Value: 1 }
+                || select.Tables is [TableExpression { Table: ITable { PrimaryKey: { } key } } table]
+                && select.Predicate != null
+                && key.Columns.All(column => IsBound(select.Predicate, table.Alias, column.Name));
+
+        private static bool IsBound(SqlExpression condition, string alias, string name)
+            => condition switch
+            {
+                SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } both
+                    => IsBound(both.Left, alias, name) || IsBound(both.Right, alias, name),
+                SqlBinaryExpression { OperatorType: ExpressionType.Equal, Left: ColumnExpression column,
+                    Right: SqlParameterExpression or SqlConstantExpression }
+                    => column.TableAlias == alias && column.Name == name,
+                SqlBinaryExpression { OperatorType: ExpressionType.Equal, Right: ColumnExpression column,
+                    Left: SqlParameterExpression or SqlConstantExpression }
+                    => column.TableAlias == alias && column.Name == name,
+                _ => false
+            };
 
         private static bool CollectSources(
             UpdateExpression update,
@@ -193,6 +225,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     => InScope(query.Predicate, new HashSet<string>(aliases, aliases.Comparer) { table.Alias }),
                 SqlUnaryExpression unary => InScope(unary.Operand, aliases),
                 SqlBinaryExpression binary => InScope(binary.Left, aliases) && InScope(binary.Right, aliases),
+                InExpression { Values: { } values } membership => InScope(membership.Item, aliases)
+                    && values.All(value => InScope(value, aliases)),
                 LikeExpression like => InScope(like.Match, aliases) && InScope(like.Pattern, aliases)
                     && InScope(like.EscapeChar, aliases),
                 SqlFunctionExpression { IsBuiltIn: true, Instance: null, Arguments: { } arguments }
@@ -203,10 +237,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         // A self-join on arbitrary columns can read a different row. Only substitute
         // projected values when the join matches every component of the primary key.
         private static bool SelectsTargetRow(SelectExpression page, TableExpression target, SqlExpression predicate)
-            => page.Tables is [TableExpression table, ..] && table.Table == target.Table
-                && page.Tables.Skip(1).All(source => source is CrossJoinExpression or InnerJoinExpression or LeftJoinExpression)
+            => ReadsTarget(page, target)
                 && target.Table is ITable { PrimaryKey: { } key }
                 && key.Columns.All(column => MatchesKey(predicate, target.Alias, page, column.Name));
+
+        // OpenEdge can apply a join before FETCH. The paging translation
+        // introduces a derived table holding the original row and its rank.
+        private static bool ReadsTarget(SelectExpression page, TableExpression target)
+            => page.Tables switch
+            {
+                [SelectExpression inner] => ReadsTarget(inner, target),
+                [TableExpression table, ..] => table.Table == target.Table
+                    && page.Tables.Skip(1).All(source => source is CrossJoinExpression or InnerJoinExpression or LeftJoinExpression),
+                _ => false
+            };
 
         private static bool MatchesKey(SqlExpression predicate, string alias, SelectExpression page, string name)
             => predicate switch
@@ -220,9 +264,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             };
 
         private static ColumnExpression? ProjectedColumn(ColumnExpression column, SelectExpression page)
-            => column.TableAlias == page.Alias
-                && page.Projection.FirstOrDefault(item => item.Alias == column.Name)?.Expression is ColumnExpression source
-                && source.TableAlias == page.Tables[0].Alias ? source : null;
+        {
+            if (column.TableAlias != page.Alias
+                || page.Projection.FirstOrDefault(item => item.Alias == column.Name)?.Expression is not ColumnExpression source
+                || source.TableAlias != page.Tables[0].Alias)
+            {
+                return null;
+            }
+
+            return page.Tables[0] is SelectExpression inner ? ProjectedColumn(source, inner) : source;
+        }
 
         private static SqlExpression? BindToTarget(SqlExpression value, string alias, SelectExpression? page)
             => value switch

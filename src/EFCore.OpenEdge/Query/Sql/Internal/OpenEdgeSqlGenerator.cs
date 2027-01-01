@@ -2,6 +2,7 @@
 
 using System;
 using System.Data;
+using System.Linq;
 using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Extensions;
@@ -44,9 +45,48 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         protected override Expression VisitUpdate(UpdateExpression updateExpression)
         {
             this._writeTarget = updateExpression.Table;
-            Expression result = base.VisitUpdate(updateExpression);
-            this._writeTarget = null;
-            return result;
+            try
+            {
+                SelectExpression target = updateExpression.SelectExpression;
+                if (target is not { Tables: [TableExpression table], Offset: null, Limit: null, Having: null,
+                        GroupBy.Count: 0, Projection.Count: 0, Orderings.Count: 0, IsDistinct: false }
+                    || table != updateExpression.Table
+                    || !updateExpression.ColumnValueSetters.Any(setter => setter.Value is ScalarSubqueryExpression))
+                {
+                    return base.VisitUpdate(updateExpression);
+                }
+
+                base.Sql.Append("UPDATE ");
+                this.Visit(table);
+                base.Sql.AppendLine().Append("SET ");
+                for (int index = 0; index < updateExpression.ColumnValueSetters.Count; index++)
+                {
+                    if (index != 0)
+                    {
+                        base.Sql.AppendLine(",");
+                    }
+
+                    ColumnValueSetter setter = updateExpression.ColumnValueSetters[index];
+                    string column = base.Dependencies.SqlGenerationHelper.DelimitIdentifier(setter.Column.Name);
+                    // OpenEdge requires the row-assignment syntax even when a
+                    // query projects only one value into a single target column.
+                    string destination = setter.Value is ScalarSubqueryExpression ? $"({column})" : column;
+                    base.Sql.Append(destination).Append(" = ");
+                    this.Visit(setter.Value);
+                }
+
+                if (target.Predicate != null)
+                {
+                    base.Sql.AppendLine().Append("WHERE ");
+                    this.Visit(target.Predicate);
+                }
+
+                return updateExpression;
+            }
+            finally
+            {
+                this._writeTarget = null;
+            }
         }
 
         /// <inheritdoc />
