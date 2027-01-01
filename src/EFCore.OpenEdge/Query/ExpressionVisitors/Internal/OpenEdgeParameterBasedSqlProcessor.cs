@@ -224,6 +224,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeJsonGrouping.Rewrite(select, sql, mappings);
                 select = OpenEdgeOrderedScalar.Rewrite(select, sql, mappings);
                 select = OpenEdgeJsonOrdinals.Rewrite(select, sql);
+                // The first pair of two ordered pages can be selected before
+                // composing split queries only once the outer limit is known.
+                if (select.Tables is [SelectExpression, CrossJoinExpression] && select.Limit is SqlParameterExpression)
+                {
+                    SqlExpression? pairLimit = this.InlinePageValue(select.Limit);
+                    select = select.Update(select.Tables, select.Predicate, select.GroupBy, select.Having,
+                        select.Projection, select.Orderings, select.Offset, pairLimit);
+                }
+
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 select = OpenEdgeCorrelatedApply.Rewrite(select, sql);
                 select = OpenEdgeUnionPredicate.Rewrite(select, sql);

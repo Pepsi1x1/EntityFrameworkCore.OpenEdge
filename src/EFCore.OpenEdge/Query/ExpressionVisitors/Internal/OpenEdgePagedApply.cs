@@ -25,6 +25,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression independent = RewriteIndependentSources(select, sql);
             independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
+            rewritten = RestrictFirstPair(rewritten);
             // OpenEdge can apply a join, filter or new sort before a derived FETCH.
             // Restrict each independent page in its own scope before composing it.
             TableExpressionBase[]? tables = null;
@@ -74,6 +75,54 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             return restricted == null ? membership : membership.Update(membership.Item, restricted);
         }
 
+        private static SelectExpression RestrictFirstPair(SelectExpression select)
+        {
+            if (select is not
+                {
+                    Tables: [SelectExpression left, CrossJoinExpression { Table: SelectExpression right } join],
+                    Limit: SqlConstantExpression { Value: 1 } first, Offset: null, Predicate: null,
+                    IsDistinct: false, GroupBy.Count: 0, Having: null
+                }
+                || select.Projection.Any(item => item.Expression is not ColumnExpression)
+                || select.Orderings.Count != left.Orderings.Count + right.Orderings.Count
+                || !MatchesPage(left, 0) || !MatchesPage(right, left.Orderings.Count))
+            {
+                return select;
+            }
+
+            // For two independently ordered pages the first pair consists of
+            // the first row of each page. Restrict both before any split-query
+            // collection join can change which pair is selected.
+            return select.Update([TakeFirst(left), join.Update(TakeFirst(right))], null, [], null,
+                select.Projection, select.Alias == null ? select.Orderings : [], null, null);
+
+            bool MatchesPage(SelectExpression page, int start)
+            {
+                if (page.Limit is not SqlConstantExpression { Value: int and > 0 } || !IsOrderedParentPage(page))
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < page.Orderings.Count; i++)
+                {
+                    if (!MatchesOrdering(page, i, select.Orderings[start + i]))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            SelectExpression TakeFirst(SelectExpression page)
+                => page.Update(page.Tables, page.Predicate, [], null, page.Projection, page.Orderings, page.Offset, first);
+        }
+
+        private static bool MatchesOrdering(SelectExpression page, int index, OrderingExpression outer)
+            => page.Orderings[index].IsAscending == outer.IsAscending
+                && page.Orderings[index].Expression is ColumnExpression key
+                && outer.Expression.Equals(ProjectedColumn(page, key));
+
         private static bool ReordersPage(SelectExpression outer, SelectExpression page)
         {
             if (outer.Tables.Count != 1 || page is { Offset: null, Limit: null })
@@ -86,10 +135,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             int length = Math.Min(outer.Orderings.Count, page.Orderings.Count);
             for (int i = 0; i < length; i++)
             {
-                OrderingExpression before = page.Orderings[i];
-                OrderingExpression after = outer.Orderings[i];
-                if (before.IsAscending != after.IsAscending || before.Expression is not ColumnExpression key
-                    || !after.Expression.Equals(ProjectedColumn(page, key)))
+                if (!MatchesOrdering(page, i, outer.Orderings[i]))
                 {
                     return true;
                 }
