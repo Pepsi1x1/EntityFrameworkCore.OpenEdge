@@ -99,15 +99,9 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
 
         private void CreateComputedTriggers(CreateTableOperation table, string body, MigrationCommandListBuilder builder)
         {
-            // Trigger names become Java class names. Keep them valid, stable and within
-            // the 32-character identifier limit regardless of the SQL table name.
             string name = this.Sql.DelimitIdentifier(table.Name, table.Schema);
-            byte[] bytes = Encoding.UTF8.GetBytes(name);
-            byte[] digest = SHA256.HashData(bytes);
-            string suffix = Convert.ToHexString(digest, 0, 10);
-            foreach (string action in new[] { "INSERT", "UPDATE" })
+            foreach ((string action, string trigger) in this.ComputedTriggers(name, table.Schema))
             {
-                string trigger = this.Sql.DelimitIdentifier($"EF_C_{action[0]}_{suffix}", table.Schema);
                 builder.AppendLine($"CREATE TRIGGER {trigger} BEFORE {action} ON {name}")
                     .AppendLine("REFERENCING NEWROW FOR EACH ROW")
                     .AppendLine("BEGIN")
@@ -115,6 +109,51 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                     .Append("END");
                 base.EndStatement(builder);
             }
+        }
+
+        private IEnumerable<(string Action, string Trigger)> ComputedTriggers(string table, string schema)
+        {
+            // Trigger names become Java class names. Keep them valid, stable and within
+            // the 32-character identifier limit regardless of the SQL table name.
+            byte[] bytes = Encoding.UTF8.GetBytes(table);
+            byte[] digest = SHA256.HashData(bytes);
+            string suffix = Convert.ToHexString(digest, 0, 10);
+            foreach (string action in new[] { "INSERT", "UPDATE" })
+            {
+                string trigger = this.Sql.DelimitIdentifier($"EF_C_{action[0]}_{suffix}", schema);
+                yield return (action, trigger);
+            }
+        }
+
+        private void DropComputedTriggers(string schema, string table, string column, object source,
+            IModel model, MigrationCommandListBuilder builder)
+        {
+            string name = this.Sql.DelimitIdentifier(table, schema);
+            string field = this.Sql.DelimitIdentifier(column);
+            ITable target = model?.GetRelationalModel().FindTable(table, schema);
+            if (source is not string marker || marker != $"{name}.{field}" || target == null
+                || target.Columns.Any(candidate => candidate.ComputedColumnSql != null))
+            {
+                throw new NotSupportedException("Only the original, dedicated OpenEdge computation triggers can be removed automatically.");
+            }
+
+            // The annotation establishes ownership. Never use its contents as SQL or as an object name.
+            foreach ((string _, string trigger) in this.ComputedTriggers(name, schema))
+            {
+                builder.Append("DROP TRIGGER ").Append(trigger);
+                base.EndStatement(builder);
+            }
+        }
+
+        protected override void Generate(DropColumnOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            object source = operation[OpenEdgeRelationalAnnotationProvider.COMPUTED_TRIGGER_COLUMN];
+            if (source != null)
+            {
+                this.DropComputedTriggers(operation.Schema, operation.Table, operation.Name, source, model, builder);
+            }
+
+            base.Generate(operation, model, builder, terminate);
         }
 
         protected override void Generate(EnsureSchemaOperation operation, IModel model, MigrationCommandListBuilder builder)
@@ -222,7 +261,13 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
             string column = this.Sql.DelimitIdentifier(operation.Name);
             string prefix = $"ALTER TABLE {table} ALTER COLUMN {column}";
-            if (operation.ComputedColumnSql != previous.ComputedColumnSql)
+            bool retireComputation = previous.ComputedColumnSql != null && operation.ComputedColumnSql == null;
+            if (retireComputation)
+            {
+                object source = previous[OpenEdgeRelationalAnnotationProvider.COMPUTED_TRIGGER_COLUMN];
+                this.DropComputedTriggers(operation.Schema, operation.Table, operation.Name, source, model, builder);
+            }
+            else if (operation.ComputedColumnSql != previous.ComputedColumnSql)
             {
                 throw new NotSupportedException("Changing an OpenEdge computed column requires an explicit data migration.");
             }
@@ -277,7 +322,8 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 base.EndStatement(builder);
             }
 
-            if (operation.DefaultValueSql != previous.DefaultValueSql || !Equals(operation.DefaultValue, previous.DefaultValue))
+            // Trigger-backed columns have a physical DEFAULT 0 that is absent from the EF model.
+            if (retireComputation || operation.DefaultValueSql != previous.DefaultValueSql || !Equals(operation.DefaultValue, previous.DefaultValue))
             {
                 builder.Append(prefix);
                 if (operation.DefaultValueSql == null && operation.DefaultValue == null)

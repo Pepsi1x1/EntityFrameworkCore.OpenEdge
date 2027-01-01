@@ -2,7 +2,9 @@
 
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
 
 namespace EntityFrameworkCore.OpenEdge.Migrations.Internal;
@@ -16,6 +18,34 @@ internal static partial class OpenEdgeIntegerComputation
 
     [GeneratedRegex(@"\A\s*(" + OPERAND + @")\s*([-+*])\s*(" + OPERAND + @")\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex ExpressionPattern();
+
+    internal static bool HasDedicatedTriggers(IColumn column)
+    {
+        if (!IsInteger(column.ProviderClrType, column.StoreType) || column.ComputedColumnSql == null
+            || column.IsStored == false || column.Collation != null || column.DefaultValue != null || column.DefaultValueSql != null)
+        {
+            return false;
+        }
+
+        Match expression = ExpressionPattern().Match(column.ComputedColumnSql);
+        // Multiple computed columns share the same trigger pair. Never remove it from one of them in isolation.
+        return expression.Success
+            && !column.Table.Columns.Any(other => other != column && other.ComputedColumnSql != null)
+            && IsValidInput(column.Table, expression.Groups[1].Value)
+            && IsValidInput(column.Table, expression.Groups[3].Value);
+    }
+
+    private static bool IsValidInput(ITable table, string token)
+    {
+        if (int.TryParse(token, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+        {
+            return true;
+        }
+
+        string name = ReadName(token);
+        IColumn? input = table.Columns.FirstOrDefault(candidate => string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase));
+        return input is { IsNullable: false, ComputedColumnSql: null } && IsInteger(input.ProviderClrType, input.StoreType);
+    }
 
     internal static string Compile(CreateTableOperation table, AddColumnOperation target, int ordinal)
     {
@@ -51,7 +81,7 @@ internal static partial class OpenEdgeIntegerComputation
             return number.ToString(CultureInfo.InvariantCulture);
         }
 
-        string name = token[0] == '"' ? token[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal) : token;
+        string name = ReadName(token);
         for (int index = 0; index < table.Columns.Count; index++)
         {
             AddColumnOperation input = table.Columns[index];
@@ -74,8 +104,14 @@ internal static partial class OpenEdgeIntegerComputation
             $"Computed integer expressions on '{table.Name}' require non-null, non-computed integer inputs or Int32 literals.");
     }
 
+    private static string ReadName(string token)
+        => token[0] == '"' ? token[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal) : token;
+
     private static bool IsInteger(ColumnOperation column)
-        => column.ClrType == typeof(int)
-            && (column.ColumnType == null || string.Equals(column.ColumnType, "int", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(column.ColumnType, "integer", StringComparison.OrdinalIgnoreCase));
+        => IsInteger(column.ClrType, column.ColumnType);
+
+    private static bool IsInteger(Type clrType, string? storeType)
+        => clrType == typeof(int)
+            && (storeType == null || string.Equals(storeType, "int", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(storeType, "integer", StringComparison.OrdinalIgnoreCase));
 }

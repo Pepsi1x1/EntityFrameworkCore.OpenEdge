@@ -13,6 +13,7 @@ using EntityFrameworkCore.OpenEdge.Update;
 using EntityFrameworkCore.OpenEdge.Update.Internal;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Query;
@@ -46,6 +47,8 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IRelationalDatabaseCreator, OpenEdgeDatabaseCreator>()
                 .TryAdd<IRelationalTransactionFactory, OpenEdgeTransactionFactory>()
                 .TryAdd<IMigrationsSqlGenerator, OpenEdgeMigrationsSqlGenerator>()
+                .TryAdd<IRelationalAnnotationProvider, OpenEdgeRelationalAnnotationProvider>()
+                .TryAdd<IMigrationsAnnotationProvider, OpenEdgeMigrationsAnnotationProvider>()
                 .TryAdd<IInterceptor, OpenEdgeMigrationCommentInterceptor>()
                 .TryAdd<IHistoryRepository, OpenEdgeHistoryRepository>()
 

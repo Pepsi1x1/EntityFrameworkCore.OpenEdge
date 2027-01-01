@@ -276,6 +276,8 @@ On a new table, `HasComputedColumnSql("\"Quantity\" * \"Price\"", stored: true)`
 
 Expressions can add, subtract or multiply two operands. Each operand must be a required, non-computed integer column or a signed 32-bit integer literal. The calculation uses checked arithmetic. A constant integer column uses a default and check constraint and does not require Java.
 
+When only one column uses the generated triggers, a migration can drop the column or convert it to ordinary storage while retaining its values. The migration identifies the trigger pair from the source model and removes it by name. If you replaced either trigger outside EF, review the generated script before applying it.
+
 OpenEdge passes column positions to these triggers. Recreate them when a migration changes column order, types or expressions. Adding computed expressions to existing tables and virtual computed columns require a separate migration strategy. Writes through the ABL runtime do not go through SQL triggers.
 
 ### Creating and evolving a schema
