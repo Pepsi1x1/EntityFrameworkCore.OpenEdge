@@ -1,4 +1,5 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
@@ -7,4 +8,11 @@ namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
 public sealed class OpenEdgeTPCGearsOfWarQueryFixture : Microsoft.EntityFrameworkCore.Query.Inheritance.TPCGearsOfWarQueryRelationalFixture
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
+    {
+        base.OnModelCreating(modelBuilder, context);
+        OpenEdgeGearsOfWarModel.ConfigureDuration(modelBuilder);
+    }
 }

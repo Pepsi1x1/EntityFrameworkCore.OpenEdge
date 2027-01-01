@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 {
@@ -72,6 +73,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 {
                     return instance;
                 }
+            }
+
+            if (type == typeof(TimeSpan) && instance.TypeMapping?.Converter is TimeSpanToTicksConverter)
+            {
+                return this.DurationComponent(instance, member.Name);
             }
 
             if (member.Name == nameof(TimeSpan.TotalDays)
@@ -143,6 +149,31 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             }
 
             return value;
+        }
+
+        private SqlExpression? DurationComponent(SqlExpression instance, string member)
+        {
+            (long period, long unit) = member switch
+            {
+                nameof(TimeSpan.Hours) => (TimeSpan.TicksPerDay, TimeSpan.TicksPerHour),
+                nameof(TimeSpan.Minutes) => (TimeSpan.TicksPerHour, TimeSpan.TicksPerMinute),
+                nameof(TimeSpan.Seconds) => (TimeSpan.TicksPerMinute, TimeSpan.TicksPerSecond),
+                nameof(TimeSpan.Milliseconds) => (TimeSpan.TicksPerSecond, TimeSpan.TicksPerMillisecond),
+                _ => (0L, 0L)
+            };
+            if (period == 0)
+            {
+                return null;
+            }
+
+            // A duration stored as BIGINT can be negative or exceed 24 hours.
+            // Take the signed remainder first so the final component fits in Int32.
+            SqlExpression ticks = sql.Convert(instance, typeof(long));
+            SqlExpression cycle = sql.Constant(period);
+            SqlExpression remainder = sql.Modulo(ticks, cycle);
+            SqlExpression divisor = sql.Constant(unit);
+            SqlExpression value = sql.Divide(remainder, divisor);
+            return sql.Convert(value, typeof(int));
         }
 
         private SqlExpression GregorianDayNumber(SqlExpression instance)
