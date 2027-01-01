@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using Microsoft.EntityFrameworkCore.Query;
@@ -68,6 +69,14 @@ internal sealed class OpenEdgeRowComparison(QueryCompilationContext context, ISq
             return null;
         }
 
+        // A constructed anonymous key can be matched against supplied scalar
+        // values. Two row-dependent object constructions use CLR reference
+        // identity rather than key equality, so leave them to EF.
+        if (!tuple && other is NewExpression && !IsSupplied(left) && !IsSupplied(right))
+        {
+            return null;
+        }
+
         for (int index = 0; index < left.Count; index++)
         {
             if (left[index].Type != right[index].Type
@@ -83,6 +92,9 @@ internal sealed class OpenEdgeRowComparison(QueryCompilationContext context, ISq
 
         return result;
     }
+
+    private static bool IsSupplied(IReadOnlyList<Expression> values)
+        => values.All(value => value is ConstantExpression or QueryParameterExpression);
 
     private Expression[] Extract(QueryParameterExpression parameter, Expression key, int count,
         out QueryParameterExpression present)

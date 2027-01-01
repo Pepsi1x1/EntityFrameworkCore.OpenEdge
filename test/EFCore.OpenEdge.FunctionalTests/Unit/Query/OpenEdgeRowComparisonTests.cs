@@ -51,6 +51,19 @@ public sealed class OpenEdgeRowComparisonTests
         Assert.Contains("\"Id\"", sql);
     }
 
+    /// <summary>Two new objects produced by independent range variables have no shared identity.</summary>
+    [Fact]
+    public void RejectsReferenceComparisonsBetweenIndependentAnonymousRows()
+    {
+        using ECommerceTestContext context = CreateContext();
+        IQueryable<int> query = from first in context.Customers
+                                from second in context.Customers
+                                where new { first.City, first.Age } == new { second.City, second.Age }
+                                select first.Id;
+
+        Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+    }
+
     /// <summary>Do not invent row semantics for reference comparisons on arbitrary classes.</summary>
     [Fact]
     public void UserDefinedReferenceTypesAreNotRowKeys()
