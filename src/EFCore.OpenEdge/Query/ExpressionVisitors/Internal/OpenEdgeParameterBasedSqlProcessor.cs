@@ -34,7 +34,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             }
 
             processed = OpenEdgeScalarCorrelation.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
-            processed = OpenEdgeTopPerPartition.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
+            processed = OpenEdgeTopPerPartition.Rewrite(processed, base.Dependencies.SqlExpressionFactory,
+                base.Dependencies.TypeMappingSource);
             processed = OpenEdgeOrdering.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             OpenEdgeSqlExpressionVisitor visitor = new OpenEdgeSqlExpressionVisitor(
                 base.Dependencies.SqlExpressionFactory,

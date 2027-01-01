@@ -6,15 +6,16 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 {
     /// <summary>Collapses duplicates when every row in a first-per-key projection has the same visible values.</summary>
-    internal sealed class OpenEdgeTopPerPartition(ISqlExpressionFactory sql) : ExpressionVisitor
+    internal sealed class OpenEdgeTopPerPartition(ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings) : ExpressionVisitor
     {
-        internal static Expression Rewrite(Expression query, ISqlExpressionFactory sql)
+        internal static Expression Rewrite(Expression query, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
-            OpenEdgeTopPerPartition visitor = new OpenEdgeTopPerPartition(sql);
+            OpenEdgeTopPerPartition visitor = new OpenEdgeTopPerPartition(sql, mappings);
             return query switch
             {
                 ShapedQueryExpression { QueryExpression: SelectExpression select } shaped
@@ -27,6 +28,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         protected override Expression VisitExtension(Expression node)
         {
             Expression visited = base.VisitExtension(node);
+            if (visited is SelectExpression { GroupBy.Count: > 0 } grouped)
+            {
+                SelectExpression sourceGroup = OpenEdgeGroupedLookup.Rewrite(grouped);
+                return OpenEdgeGroupRepresentative.Rewrite(sourceGroup, sql, mappings);
+            }
+
             if (visited is not SelectExpression
                 {
                     Tables: [SelectExpression source],

@@ -164,19 +164,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression candidates = child.Update(child.Tables, filter, [], null, child.Projection, [], null, null);
             RelationalTypeMapping number = mappings.GetMapping(typeof(long));
             RowNumberExpression row = new RowNumberExpression(partitions, child.Orderings, number);
-            RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
-            OpenEdgeRowNumberPredicate rank = new OpenEdgeRowNumberPredicate(boolean);
-            SqlExpression? throughCurrent = rank.Create(candidates, row);
-            if (throughCurrent == null)
+            if (Position(candidates, row, sql, mappings) is not { } position)
             {
                 return null;
             }
 
-            SqlExpression star = sql.Fragment("*");
-            SqlExpression count = sql.Function("COUNT", [star], false, [false], typeof(long), number);
-            ProjectionExpression total = new ProjectionExpression(count, string.Empty);
-            SelectExpression ranked = child.Update(rank.Tables, throughCurrent, [], null, [total], [], null, null);
-            ScalarSubqueryExpression position = new ScalarSubqueryExpression(ranked);
             SqlExpression one = sql.Constant(1L, number);
             // OFFSET is zero-based. Widen before incrementing so an Int32.MaxValue
             // index yields an empty scalar rather than overflowing in the database.
@@ -191,6 +183,23 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SqlExpression predicate = sql.AndAlso(child.Predicate, atIndex);
             SelectExpression result = child.Update(child.Tables, predicate, [], null, child.Projection, [], null, null);
             return scalar.Update(result);
+        }
+
+        internal static ScalarSubqueryExpression? Position(SelectExpression candidates, RowNumberExpression row,
+            ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        {
+            RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
+            OpenEdgeRowNumberPredicate rank = new OpenEdgeRowNumberPredicate(boolean);
+            if (rank.Create(candidates, row) is not { } throughCurrent)
+            {
+                return null;
+            }
+
+            SqlExpression star = sql.Fragment("*");
+            SqlExpression count = sql.Function("COUNT", [star], false, [false], typeof(long), row.TypeMapping);
+            ProjectionExpression total = new ProjectionExpression(count, string.Empty);
+            SelectExpression ranked = candidates.Update(rank.Tables, throughCurrent, [], null, [total], [], null, null);
+            return new ScalarSubqueryExpression(ranked);
         }
 
         private static bool Split(SqlExpression predicate, string parent, string child,

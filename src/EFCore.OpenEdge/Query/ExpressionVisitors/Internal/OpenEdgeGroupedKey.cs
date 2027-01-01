@@ -57,7 +57,7 @@ internal static class OpenEdgeGroupedKey
             select.Projection, select.Orderings, select.Offset, select.Limit);
     }
 
-    private static ColumnExpression? MatchKey(SqlExpression? predicate, ColumnExpression value)
+    internal static ColumnExpression? MatchKey(SqlExpression? predicate, ColumnExpression value)
     {
         if (predicate is SqlBinaryExpression
             {
