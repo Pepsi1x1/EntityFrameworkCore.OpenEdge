@@ -33,6 +33,7 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
         /// <inheritdoc />
         protected override void AddCommand(IReadOnlyModificationCommand modificationCommand)
         {
+            OpenEdgeVersionParameter.PrepareWrites(modificationCommand);
             base.AddCommand(modificationCommand);
             if (modificationCommand.EntityState == EntityState.Deleted)
             {
@@ -60,7 +61,16 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
             {
                 if (column.IsWrite && column.UseCurrentValueParameter)
                 {
-                    this.BindValue(column, column.ParameterName!, column.Value);
+                    string name = column.ParameterName!;
+                    if (column.IsRead && column.Property.IsOpenEdgeSaveChangesVersion())
+                    {
+                        string parameterName = base.Dependencies.SqlGenerationHelper.GenerateParameterName(name);
+                        base.RelationalCommandBuilder.AddParameter(new OpenEdgeVersionParameter(name, parameterName, column.TypeMapping!));
+                    }
+                    else
+                    {
+                        this.BindValue(column, name, column.Value);
+                    }
                 }
             }
 

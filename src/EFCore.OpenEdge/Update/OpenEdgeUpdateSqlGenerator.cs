@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
@@ -157,7 +158,8 @@ namespace EntityFrameworkCore.OpenEdge.Update
         protected override void AppendUpdateColumnValue(
             ISqlGenerationHelper helper, IColumnModification column, StringBuilder builder, string name, string? schema)
         {
-            if (column.UseCurrentValueParameter && RequiresEmptyBinaryLiteral(column, column.Value))
+            if (column.UseCurrentValueParameter && !(column.IsRead && column.Property.IsOpenEdgeSaveChangesVersion())
+                && RequiresEmptyBinaryLiteral(column, column.Value))
             {
                 builder.Append(EMPTY_BINARY);
                 return;

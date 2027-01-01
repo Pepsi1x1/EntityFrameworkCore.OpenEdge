@@ -97,6 +97,8 @@ To track a graph without opening a connection, use `.UseOpenEdgeSequenceOnSave("
 
 Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated values are read back in the same transaction using the complete key. The lookup supports key parts with constant defaults configured through `HasDefaultValue`. A server-generated key that is unknown at insert time cannot be used for that lookup.
 
+To have the provider manage a `byte[]` token on tracked writes, configure `entity.Property(customer => customer.Version).UseOpenEdgeSaveChangesVersion()`. This requires a non-null `VARBINARY(16)` column. Each `SaveChanges` insert or update binds a fresh GUID as bytes and reads the stored token back. Updates and deletes compare the original token. Values have no chronological ordering. Bulk updates, direct SQL and other writers must assign a new token themselves. When adding this column to a populated table, backfill existing rows before enforcing the non-null constraint.
+
 ### Deleting principals with unloaded dependents
 
 OpenEdge checks foreign keys before running delete triggers. To have `SaveChanges` delete unloaded dependents, opt in on each relationship that should cascade.
