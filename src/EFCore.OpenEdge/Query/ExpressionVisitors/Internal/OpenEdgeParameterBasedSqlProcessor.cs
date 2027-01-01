@@ -2,6 +2,7 @@
 
 using System;
 using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -30,7 +31,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 base.Dependencies.TypeMappingSource,
                 parametersDecorator);
 
-            return visitor.Visit(processed);
+            Expression query = visitor.Visit(processed);
+            return visitor.Aliases?.Rewrite(query) ?? query;
         }
 
         private sealed class OpenEdgeSqlExpressionVisitor(
@@ -42,13 +44,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             private bool _inBitwise;
             private readonly OpenEdgeBitwiseExpressions _bits = new OpenEdgeBitwiseExpressions(sql);
 
+            internal OpenEdgeProjectionAliases? Aliases { get; private set; }
+
             protected override Expression VisitExtension(Expression node)
             {
-                if (node is ProjectionExpression projection)
+                // Each row of an expanded collection becomes a SELECT list on OpenEdge.
+                if (node is ProjectionExpression or ValuesExpression { RowValues: not null })
                 {
                     bool previous = this._inProjection;
                     this._inProjection = true;
-                    Expression result = base.VisitExtension(projection);
+                    Expression result = base.VisitExtension(node);
                     this._inProjection = previous;
                     return result;
                 }
@@ -94,7 +99,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     // OpenEdge rejects placeholders even inside CAST and CASE in the
                     // SELECT list. Let EF's type mapping format and escape the literal.
                     object? value = this.ReadParameter(parameter);
-                    return sql.Constant(value, parameter.Type, parameter.TypeMapping);
+                    return sql.Constant(value, parameter.Type, sensitive: true, parameter.TypeMapping);
                 }
 
                 if (node is ShapedQueryExpression shapedQuery)
@@ -119,10 +124,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SelectExpression ProcessSelect(SelectExpression select)
             {
+                foreach (ProjectionExpression projection in select.Projection)
+                {
+                    if (projection.Alias.Length > OpenEdgeIdentifier.MAX_LENGTH)
+                    {
+                        this.Aliases ??= new OpenEdgeProjectionAliases();
+                        this.Aliases.Register(select);
+                        break;
+                    }
+                }
+
                 SqlExpression? offset = this.InlinePageValue(select.Offset);
                 SqlExpression? limit = this.InlinePageValue(select.Limit);
                 SqlExpression? predicate = select.Predicate == null ? null : this.AsPredicate(select.Predicate);
                 SqlExpression? having = select.Having == null ? null : this.AsPredicate(select.Having);
+
+                if (offset is ColumnExpression index && limit is SqlConstantExpression { Value: 1 }
+                    && IsCollectionIndexLookup(select, index))
+                {
+                    // OpenEdge cannot correlate OFFSET. An unfiltered, zero-based collection
+                    // has exactly one matching ordinal for each valid index.
+                    SqlExpression lookup = sql.Equal(select.Orderings[0].Expression, index);
+                    return select.Update(select.Tables, lookup, select.GroupBy, having, select.Projection, [], null, null);
+                }
 
                 return select.Update(
                     select.Tables,
@@ -133,6 +157,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     select.Orderings,
                     offset,
                     limit);
+            }
+
+            private static bool IsCollectionIndexLookup(SelectExpression select, ColumnExpression index)
+            {
+                if (select.IsDistinct || select.GroupBy.Count != 0 || select.Predicate != null || select.Having != null
+                    || select.Tables is not [ValuesExpression { RowValues: { Count: > 0 } rows } values]
+                    || values.ColumnNames.Count != 2 || index.TableAlias == values.Alias
+                    || select.Orderings is not [{ IsAscending: true, Expression: ColumnExpression order }]
+                    || order.TableAlias != values.Alias || order.Name != values.ColumnNames[0]
+                    || select.Projection is not [{ Expression: ColumnExpression item }]
+                    || item.TableAlias != values.Alias || item.Name != values.ColumnNames[1])
+                {
+                    return false;
+                }
+
+                for (int position = 0; position < rows.Count; position++)
+                {
+                    if (rows[position].Values[0] is not SqlConstantExpression { Value: int ordinal } || ordinal != position)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
             }
 
             private SqlExpression? InlinePageValue(SqlExpression? expression)

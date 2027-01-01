@@ -1,7 +1,6 @@
 #nullable enable
 
 using System.Collections.Generic;
-using System.Linq;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -10,21 +9,36 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 {
     /// <summary>Builds a correlated count of rows up to and including the current row in a partition.</summary>
-    internal sealed class OpenEdgeRowNumberPredicate(
-        TableExpression source,
-        TableExpression candidate,
-        RelationalTypeMapping booleanMapping) : ExpressionVisitor
+    internal sealed class OpenEdgeRowNumberPredicate(RelationalTypeMapping booleanMapping) : ExpressionVisitor
     {
+        private readonly Dictionary<string, TableExpression> _aliases = new Dictionary<string, TableExpression>();
+        private readonly List<TableExpressionBase> _tables = new List<TableExpressionBase>();
+        private readonly HashSet<string> _optional = new HashSet<string>();
         private bool _supported = true;
 
-        internal SqlExpression? Create(SelectExpression select, RowNumberExpression row, IUniqueConstraint key)
+        internal IReadOnlyList<TableExpressionBase> Tables => this._tables;
+
+        internal SqlExpression? Create(SelectExpression select, RowNumberExpression row)
         {
+            List<ColumnExpression> keys = new List<ColumnExpression>();
+            foreach (TableExpressionBase source in select.Tables)
+            {
+                if (!this.AddSource(source, keys))
+                {
+                    return null;
+                }
+            }
+
             List<OrderingExpression> orderings = new List<OrderingExpression>();
+            List<ColumnExpression> partitions = new List<ColumnExpression>();
+            HashSet<(string Alias, string Name)> identified = new HashSet<(string, string)>();
             foreach (OrderingExpression ordering in row.Orderings)
             {
-                if (ordering.Expression is ColumnExpression column && column.TableAlias == source.Alias)
+                ColumnExpression? column = this.RankColumn(ordering.Expression, select.Predicate);
+                if (column != null)
                 {
-                    orderings.Add(ordering);
+                    orderings.Add(ordering.Update(column));
+                    identified.Add((column.TableAlias, column.Name));
                 }
                 else if (ordering.Expression is not SqlFragmentExpression { Sql: "(SELECT 1)" })
                 {
@@ -32,26 +46,46 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 }
             }
 
-            // Equal sort values must not receive the same ordinal. A complete key
-            // also gives a stable order when EF supplies its constant fallback.
-            foreach (IColumn column in key.Columns)
-            {
-                if (!orderings.Any(ordering => ordering.Expression is ColumnExpression item && item.Name == column.Name))
-                {
-                    ColumnExpression tieBreaker = new ColumnExpression(
-                        column.Name, source.Alias, column, column.ProviderClrType, column.StoreTypeMapping, nullable: false);
-                    orderings.Add(new OrderingExpression(tieBreaker, ascending: true));
-                }
-            }
-
-            SqlExpression predicate = this.ThroughCurrentRow(orderings);
             foreach (SqlExpression partition in row.Partitions)
             {
-                if (partition is not ColumnExpression column || column.TableAlias != source.Alias)
+                ColumnExpression? column = this.RankColumn(partition, select.Predicate);
+                if (column == null)
                 {
                     return null;
                 }
 
+                partitions.Add(column);
+                identified.Add((column.TableAlias, column.Name));
+            }
+
+            // An inner equijoin identifies the matching foreign key whenever its other side
+            // already participates in the ranking. A left join has no such guarantee.
+            foreach (TableExpressionBase table in select.Tables)
+            {
+                if (table is InnerJoinExpression join)
+                {
+                    IncludeEqualColumns(join.JoinPredicate, identified);
+                }
+            }
+
+            // Each occurrence in the join has its own key. The combination identifies one
+            // result row even when several joined rows share the requested sort values.
+            foreach (ColumnExpression key in keys)
+            {
+                if (!identified.Contains((key.TableAlias, key.Name)))
+                {
+                    orderings.Add(new OrderingExpression(key, ascending: true));
+                }
+            }
+
+            if (orderings.Count == 0)
+            {
+                orderings.Add(new OrderingExpression(keys[0], ascending: true));
+            }
+
+            SqlExpression predicate = this.ThroughCurrentRow(orderings);
+            foreach (ColumnExpression column in partitions)
+            {
                 ColumnExpression other = this.Rebind(column);
                 SqlExpression match = this.EqualIncludingNulls(other, column);
                 predicate = this.Binary(ExpressionType.AndAlso, match, predicate);
@@ -66,14 +100,76 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return this._supported ? predicate : null;
         }
 
+        private bool AddSource(TableExpressionBase source, List<ColumnExpression> keys)
+        {
+            TableExpressionBase? table = source switch
+            {
+                TableExpression direct => direct,
+                InnerJoinExpression inner => inner.Table,
+                LeftJoinExpression left => left.Table,
+                CrossJoinExpression cross => cross.Table,
+                _ => null
+            };
+            if (table is not TableExpression { Table: ITable { PrimaryKey: { } key } } keyed)
+            {
+                return false;
+            }
+
+            TableExpression candidate = keyed.WithAlias("oe_rank_" + keyed.Alias);
+            this._aliases.Add(keyed.Alias, candidate);
+            bool optional = source is LeftJoinExpression;
+            if (optional)
+            {
+                this._optional.Add(keyed.Alias);
+            }
+
+            foreach (IColumn column in key.Columns)
+            {
+                keys.Add(new ColumnExpression(
+                    column.Name, keyed.Alias, column, column.ProviderClrType, column.StoreTypeMapping, optional));
+            }
+
+            // Visit both the joined table and its ON predicate in the candidate scope.
+            this._tables.Add((TableExpressionBase)this.Visit(source));
+            return this._supported;
+        }
+
+        private static void IncludeEqualColumns(SqlExpression predicate, HashSet<(string Alias, string Name)> identified)
+        {
+            if (predicate is SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } conjunction)
+            {
+                IncludeEqualColumns(conjunction.Left, identified);
+                IncludeEqualColumns(conjunction.Right, identified);
+            }
+            else if (predicate is SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+                })
+            {
+                if (identified.Contains((left.TableAlias, left.Name)))
+                {
+                    identified.Add((right.TableAlias, right.Name));
+                }
+                else if (identified.Contains((right.TableAlias, right.Name)))
+                {
+                    identified.Add((left.TableAlias, left.Name));
+                }
+            }
+        }
+
         protected override Expression VisitExtension(Expression node)
         {
-            // A nested query or external reference needs its own scope and alias handling.
-            if (node is ColumnExpression column && column.TableAlias == source.Alias)
+            if (node is TableExpression table)
+            {
+                return this._aliases[table.Alias];
+            }
+
+            if (node is ColumnExpression column && this._aliases.ContainsKey(column.TableAlias))
             {
                 return this.Rebind(column);
             }
 
+            // A nested query or external reference needs its own scope and alias handling.
             if (node is ColumnExpression or SelectExpression or RowNumberExpression)
             {
                 this._supported = false;
@@ -81,6 +177,45 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             }
 
             return base.VisitExtension(node);
+        }
+
+        private ColumnExpression? RankColumn(SqlExpression expression, SqlExpression? predicate)
+        {
+            // EF guards optional dependents in shared tables with CASE WHEN presence checks.
+            // A filtered source can already require those checks for every row in this window.
+            if (predicate != null && expression is CaseExpression
+                {
+                    Operand: null,
+                    WhenClauses: [CaseWhenClause clause],
+                    ElseResult: null or SqlConstantExpression { Value: null }
+                } && RequiresPresence(predicate, clause.Test))
+            {
+                expression = clause.Result;
+            }
+
+            if (expression is not ColumnExpression column || !this._aliases.ContainsKey(column.TableAlias))
+            {
+                return null;
+            }
+
+            return this._optional.Contains(column.TableAlias) ? column.MakeNullable() : column;
+        }
+
+        private static bool RequiresPresence(SqlExpression predicate, SqlExpression guard)
+        {
+            if (guard is SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } checks)
+            {
+                return RequiresPresence(predicate, checks.Left) && RequiresPresence(predicate, checks.Right);
+            }
+
+            if (predicate is SqlBinaryExpression { OperatorType: ExpressionType.AndAlso } filters)
+            {
+                return RequiresPresence(filters.Left, guard) || RequiresPresence(filters.Right, guard);
+            }
+
+            // Matching an IS NOT NULL inside an OR would admit rows where the guard is false.
+            return guard is SqlUnaryExpression { OperatorType: ExpressionType.NotEqual, Operand: ColumnExpression }
+                && guard.Equals(predicate);
         }
 
         private SqlExpression ThroughCurrentRow(IReadOnlyList<OrderingExpression> orderings)
@@ -133,7 +268,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         }
 
         private ColumnExpression Rebind(ColumnExpression column)
-            => new ColumnExpression(column.Name, candidate.Alias, column.Column, column.Type, column.TypeMapping, column.IsNullable);
+            => new ColumnExpression(column.Name, this._aliases[column.TableAlias].Alias, column.Column,
+                column.Type, column.TypeMapping, column.IsNullable);
 
         private SqlBinaryExpression Binary(ExpressionType operation, SqlExpression left, SqlExpression right)
             => new SqlBinaryExpression(operation, left, right, typeof(bool), booleanMapping);

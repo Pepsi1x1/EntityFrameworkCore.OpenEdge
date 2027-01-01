@@ -125,6 +125,41 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 : base.GetOperator(expression);
         }
 
+        protected override void GenerateValues(ValuesExpression valuesExpression)
+        {
+            if (valuesExpression.RowValues is not { Count: > 0 } rows)
+            {
+                // Let EF report an empty or unexpanded collection using its standard diagnostics.
+                base.GenerateValues(valuesExpression);
+                return;
+            }
+
+            // OpenEdge needs a FROM clause for each row and derives column names from the first SELECT.
+            for (int rowIndex = 0; rowIndex < rows.Count; rowIndex++)
+            {
+                if (rowIndex > 0)
+                {
+                    base.Sql.Append(" UNION ALL ");
+                }
+
+                base.Sql.Append("SELECT ");
+                RowValueExpression row = rows[rowIndex];
+                for (int columnIndex = 0; columnIndex < row.Values.Count; columnIndex++)
+                {
+                    if (columnIndex > 0)
+                    {
+                        base.Sql.Append(", ");
+                    }
+
+                    string alias = rowIndex == 0 ? valuesExpression.ColumnNames[columnIndex] : string.Empty;
+                    ProjectionExpression projection = new ProjectionExpression(row.Values[columnIndex], alias);
+                    this.VisitProjection(projection);
+                }
+
+                this.GeneratePseudoFromClause();
+            }
+        }
+
         protected override void GeneratePseudoFromClause()
         {
             // Every SELECT needs a source, including scalar queries such as Any() and All().
@@ -217,28 +252,31 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitRowNumber(RowNumberExpression rowNumberExpression)
         {
-            // A count against the same keyed source can emulate ROW_NUMBER without
-            // changing multiplicity. Do not assume a key survives a join or grouping.
             if (this._projectionSource is not
                 {
-                    Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table],
+                    Tables: [TableExpression { Table: ITable }, ..],
                     GroupBy.Count: 0, Having: null, IsDistinct: false
                 } source)
             {
                 return base.VisitRowNumber(rowNumberExpression);
             }
 
-            TableExpression candidate = table.WithAlias("oe_rank_" + table.Alias);
             RelationalTypeMapping boolean = this._typeMappingSource.GetMapping(typeof(bool));
-            OpenEdgeRowNumberPredicate builder = new OpenEdgeRowNumberPredicate(table, candidate, boolean);
-            SqlExpression? predicate = builder.Create(source, rowNumberExpression, key);
+            OpenEdgeRowNumberPredicate builder = new OpenEdgeRowNumberPredicate(boolean);
+            SqlExpression? predicate = builder.Create(source, rowNumberExpression);
             if (predicate == null)
             {
                 return base.VisitRowNumber(rowNumberExpression);
             }
 
             base.Sql.Append("(SELECT COUNT(*) FROM ");
-            base.Visit(candidate);
+            base.Visit(builder.Tables[0]);
+            for (int i = 1; i < builder.Tables.Count; i++)
+            {
+                base.Sql.AppendLine();
+                base.Visit(builder.Tables[i]);
+            }
+
             base.Sql.Append(" WHERE ");
             base.Visit(predicate);
             base.Sql.Append(")");
