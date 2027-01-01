@@ -208,6 +208,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     membership = membership.Update(item, membership.Subquery, membership.Values, membership.ValuesParameter);
                 }
 
+                if (membership.Item is CaseExpression
+                    && OpenEdgeCaseMembership.Rewrite(membership, sql, this.ReadParameter) is { } predicate)
+                {
+                    return predicate;
+                }
+
                 return membership.Subquery == null ? membership : OpenEdgePagedApply.Rewrite(membership, sql, mappings);
             }
 
@@ -531,7 +537,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private object? ReadParameter(SqlParameterExpression parameter)
             {
-                // Only SQL that embeds a runtime value must bypass EF's command cache.
+                // SQL that depends on a runtime value must bypass EF's command cache.
                 return parameters.GetAndDisableCaching()[parameter.InvariantName];
             }
         }

@@ -11,9 +11,12 @@ internal static class OpenEdgeNullMembership
 {
     internal static SqlExpression? Match(InExpression membership, ISqlExpressionFactory sql)
     {
-        if (membership is not { Item: ColumnExpression item, Subquery: { } query }
-            || !SimpleSource(query) || query.Projection is not [{ Expression: ColumnExpression column }]
-            || column.TableAlias != query.Tables[0].Alias || item.TableAlias == column.TableAlias)
+        SqlExpression item = membership.Item;
+        if (membership.Subquery is not { } query || !SimpleSource(query)
+            || query.Projection is not [{ Expression: ColumnExpression column }]
+            || column.TableAlias != query.Tables[0].Alias
+            || item is not (ColumnExpression or SqlConstantExpression { Value: not null } or SqlParameterExpression)
+            || item is ColumnExpression outer && outer.TableAlias == column.TableAlias)
         {
             return null;
         }
