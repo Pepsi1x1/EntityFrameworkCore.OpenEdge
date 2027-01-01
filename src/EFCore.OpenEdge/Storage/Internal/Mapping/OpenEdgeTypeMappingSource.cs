@@ -12,7 +12,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
         internal const int VARCHAR_MAX_SIZE = 31995;
-        private const int LOB_MAX_SIZE = 1073741823;
+        internal const int LOB_MAX_SIZE = 1073741823;
 
         /**
          * DbType is a .NET enumeration that represents database data types in a provider-agnostic way.
@@ -47,14 +47,14 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
          *   3) ADO.NET creates OdbcParameter with correct OdbcType
          *   4) ODBC driver sends properly formatted value to OpenEdge
          */
-        private readonly OpenEdgeTimestampTypeMapping _timeStamp = new OpenEdgeTimestampTypeMapping("timestamp");
-        private readonly OpenEdgeTimestampTimezoneTypeMapping _timestampTimezone = new OpenEdgeTimestampTimezoneTypeMapping("timestamp with time zone", DbType.String);
-        private readonly OpenEdgeTimeTypeMapping _time = new OpenEdgeTimeTypeMapping();
-        private readonly OpenEdgeDateOnlyTypeMapping _dateOnly = new OpenEdgeDateOnlyTypeMapping("date", DbType.Date);
+        private readonly OpenEdgeTimestampTypeMapping _timeStamp = OpenEdgeTimestampTypeMapping.Default;
+        private readonly OpenEdgeTimestampTimezoneTypeMapping _timestampTimezone = OpenEdgeTimestampTimezoneTypeMapping.Default;
+        private readonly OpenEdgeTimeTypeMapping _time = OpenEdgeTimeTypeMapping.Default;
+        private readonly OpenEdgeDateOnlyTypeMapping _dateOnly = OpenEdgeDateOnlyTypeMapping.Default;
 
-        private readonly OpenEdgeBoolTypeMapping _boolean = new OpenEdgeBoolTypeMapping();
+        private readonly OpenEdgeBoolTypeMapping _boolean = OpenEdgeBoolTypeMapping.Default;
         private readonly ShortTypeMapping _smallint = new ShortTypeMapping("smallint", DbType.Int16);
-        private readonly OpenEdgeIntTypeMapping _integer = new OpenEdgeIntTypeMapping();
+        private readonly OpenEdgeIntTypeMapping _integer = OpenEdgeIntTypeMapping.Default;
         private readonly LongTypeMapping _bigint = new LongTypeMapping("bigint");
 
         private readonly StringTypeMapping _char = new StringTypeMapping("char", DbType.String);
@@ -62,7 +62,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         private readonly OpenEdgeBinaryTypeMapping _binary = new OpenEdgeBinaryTypeMapping("binary");
         private readonly OpenEdgeBinaryTypeMapping _blob = new OpenEdgeBinaryTypeMapping("blob");
-        private readonly OpenEdgeJsonTypeMapping _json = new OpenEdgeJsonTypeMapping();
+        private readonly OpenEdgeJsonTypeMapping _json = OpenEdgeJsonTypeMapping.Default;
         private readonly StringTypeMapping _clob = new StringTypeMapping("clob", DbType.AnsiString);
 
         private readonly FloatTypeMapping _float = new FloatTypeMapping("real");
@@ -107,7 +107,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { typeof(ushort), (RelationalTypeMapping)this._integer.WithComposedConverter(unsignedShort) },
                     { typeof(uint), (RelationalTypeMapping)this._bigint.WithComposedConverter(unsignedInt) },
                     { typeof(ulong), (RelationalTypeMapping)unsignedLongStore.WithComposedConverter(unsignedLong) },
-                    { typeof(byte[]), new OpenEdgeBinaryTypeMapping($"blob({LOB_MAX_SIZE})") },
+                    { typeof(byte[]), OpenEdgeBinaryTypeMapping.Default },
                     { typeof(double), _double },
                     { typeof(DateTimeOffset), _timestampTimezone },
                     { typeof(short), _smallint },
@@ -173,7 +173,14 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
         protected override RelationalTypeMapping FindMapping(in RelationalTypeMappingInfo mappingInfo)
         {
             RelationalTypeMapping mapping = base.FindMapping(mappingInfo) ?? this.FindRawMapping(mappingInfo);
-            return mapping?.Clone(mappingInfo);
+            // A bare explicit type and HasMaxLength are independent facets. EF must
+            // carry their combined store type into migrations and compiled models.
+            bool useSize = mappingInfo.Size is > 0 and <= VARCHAR_MAX_SIZE
+                && (string.Equals(mappingInfo.StoreTypeName, "varchar", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mappingInfo.StoreTypeName, "char", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mappingInfo.StoreTypeName, "varbinary", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(mappingInfo.StoreTypeName, "binary", StringComparison.OrdinalIgnoreCase));
+            return mapping?.Clone(mappingInfo, storeTypePostfix: useSize ? StoreTypePostfix.Size : null);
         }
 
         private RelationalTypeMapping FindRawMapping(RelationalTypeMappingInfo mappingInfo)

@@ -12,6 +12,10 @@ namespace Microsoft.EntityFrameworkCore
     /// <summary>Configures property value generation for OpenEdge.</summary>
     public static class OpenEdgePropertyBuilderExtensions
     {
+        internal const string SEQUENCE_NAME = "OpenEdge:SequenceName";
+        internal const string SEQUENCE_SCHEMA = "OpenEdge:SequenceSchema";
+        internal const string SEQUENCE_ON_SAVE = "OpenEdge:SequenceOnSave";
+
         internal static readonly Func<IProperty, ITypeBase, ValueGenerator> SharedProcedureKeyFactory =
             new TemporaryNumberValueGeneratorFactory().Create;
 
@@ -36,14 +40,25 @@ namespace Microsoft.EntityFrameworkCore
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ArgumentException.ThrowIfNullOrWhiteSpace(schema);
             Type type = propertyBuilder.Metadata.ClrType;
-            Func<IProperty, ITypeBase, ValueGenerator>? factory = type switch
+            Type? factory = type switch
             {
-                _ when type == typeof(int) => OpenEdgeSequenceValueGenerator<int>.CreateFactory(name, schema),
-                _ when type == typeof(long) => OpenEdgeSequenceValueGenerator<long>.CreateFactory(name, schema),
-                _ when type == typeof(short) => OpenEdgeSequenceValueGenerator<short>.CreateFactory(name, schema),
+                _ when type == typeof(int) => typeof(OpenEdgeSequenceValueGeneratorFactory<int>),
+                _ when type == typeof(long) => typeof(OpenEdgeSequenceValueGeneratorFactory<long>),
+                _ when type == typeof(short) => typeof(OpenEdgeSequenceValueGeneratorFactory<short>),
                 _ => null
             };
-            return factory == null ? null : propertyBuilder.HasValueGenerator(factory, fromDataAnnotation);
+            if (factory == null || !propertyBuilder.CanSetAnnotation(SEQUENCE_NAME, name, fromDataAnnotation)
+                || !propertyBuilder.CanSetAnnotation(SEQUENCE_SCHEMA, schema, fromDataAnnotation)
+                || !propertyBuilder.CanSetAnnotation(SEQUENCE_ON_SAVE, null, fromDataAnnotation)
+                || propertyBuilder.HasValueGeneratorFactory(factory, fromDataAnnotation) == null)
+            {
+                return null;
+            }
+
+            propertyBuilder.HasAnnotation(SEQUENCE_NAME, name, fromDataAnnotation);
+            propertyBuilder.HasAnnotation(SEQUENCE_SCHEMA, schema, fromDataAnnotation);
+            propertyBuilder.HasNoAnnotation(SEQUENCE_ON_SAVE, fromDataAnnotation);
+            return propertyBuilder;
         }
 
         /// <summary>
@@ -92,9 +107,10 @@ namespace Microsoft.EntityFrameworkCore
                 throw new ArgumentException("OpenEdge sequence properties must be byte, short, int, long or decimal.", nameof(propertyBuilder));
             }
 
-            Func<IProperty, ITypeBase, ValueGenerator> factory =
-                OpenEdgeSequenceValueGenerator<TProperty>.CreateFactory(name, schema, deferUntilSave);
-            return propertyBuilder.ValueGeneratedOnAdd().HasValueGenerator(factory);
+            propertyBuilder.Metadata[SEQUENCE_NAME] = name;
+            propertyBuilder.Metadata[SEQUENCE_SCHEMA] = schema;
+            propertyBuilder.Metadata[SEQUENCE_ON_SAVE] = deferUntilSave ? true : null;
+            return propertyBuilder.ValueGeneratedOnAdd().HasValueGeneratorFactory(typeof(OpenEdgeSequenceValueGeneratorFactory<TProperty>));
         }
     }
 }

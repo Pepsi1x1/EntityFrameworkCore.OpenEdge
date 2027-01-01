@@ -10,6 +10,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     /// <summary>Reads OpenEdge integers while preserving EF's type mismatch diagnostics for text columns.</summary>
     public sealed class OpenEdgeIntTypeMapping : IntTypeMapping
     {
+        /// <summary>The OpenEdge mapping used by compiled models for an INTEGER column.</summary>
+        public new static OpenEdgeIntTypeMapping Default { get; } = new OpenEdgeIntTypeMapping();
+
         private static readonly MethodInfo GetFieldTypeMethod =
             typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetFieldType), [typeof(int)])!;
         private static readonly MethodInfo GetValueMethod =

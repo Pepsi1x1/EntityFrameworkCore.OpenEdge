@@ -8,6 +8,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     /// <summary>Reads OpenEdge BIT columns and the integer results of boolean SQL projections.</summary>
     public class OpenEdgeBoolTypeMapping : BoolTypeMapping
     {
+        /// <summary>The OpenEdge mapping used by compiled models for a BIT column.</summary>
+        public new static OpenEdgeBoolTypeMapping Default { get; } = new OpenEdgeBoolTypeMapping();
+
         private static readonly MethodInfo GetValueMethod
             = typeof(DbDataReader).GetRuntimeMethod(nameof(DbDataReader.GetValue), [typeof(int)])!;
 

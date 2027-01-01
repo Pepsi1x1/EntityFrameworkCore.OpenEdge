@@ -12,6 +12,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     /// <summary>Maps EF structural JSON documents to OpenEdge character large objects.</summary>
     public sealed class OpenEdgeJsonTypeMapping : StructuralJsonTypeMapping
     {
+        /// <summary>The OpenEdge mapping used by compiled models for a structural JSON CLOB.</summary>
+        public static OpenEdgeJsonTypeMapping Default { get; } = new OpenEdgeJsonTypeMapping();
+
         private static readonly MethodInfo ReadString = typeof(DbDataReader)
             .GetMethod(nameof(DbDataReader.GetString), [typeof(int)])!;
 

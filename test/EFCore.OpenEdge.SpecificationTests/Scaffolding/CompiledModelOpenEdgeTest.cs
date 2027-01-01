@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
@@ -10,4 +11,12 @@ public sealed class CompiledModelOpenEdgeTest(Microsoft.EntityFrameworkCore.NonS
     protected override TestHelpers TestHelpers => OpenEdgeTestHelpers.Instance;
 
     protected override ITestStoreFactory NonSharedTestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    protected override BuildSource AddReferences(BuildSource build, [CallerFilePath] string filePath = "")
+    {
+        base.AddReferences(build, filePath);
+        build.References.Add(BuildReference.ByName("EntityFrameworkCore.OpenEdge"));
+        return build;
+    }
 }

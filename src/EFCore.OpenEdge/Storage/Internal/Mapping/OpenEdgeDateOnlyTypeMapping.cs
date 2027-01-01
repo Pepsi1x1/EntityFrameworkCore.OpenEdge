@@ -10,6 +10,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     /// <summary>ODBC exposes SQL DATE as DateTime even for DateOnly properties.</summary>
     public class OpenEdgeDateOnlyTypeMapping : DateOnlyTypeMapping
     {
+        /// <summary>The OpenEdge mapping used by compiled models for a DATE column.</summary>
+        public new static OpenEdgeDateOnlyTypeMapping Default { get; } = new OpenEdgeDateOnlyTypeMapping("date", System.Data.DbType.Date);
+
         private static readonly MethodInfo GetDateTimeMethod =
             typeof(DbDataReader).GetMethod(nameof(DbDataReader.GetDateTime), [typeof(int)])!;
 

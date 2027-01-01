@@ -21,6 +21,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
     /// </summary>
     public class OpenEdgeTimestampTimezoneTypeMapping : DateTimeOffsetTypeMapping
     {
+        /// <summary>The OpenEdge mapping used by compiled models for a TIMESTAMP WITH TIME ZONE column.</summary>
+        public new static OpenEdgeTimestampTimezoneTypeMapping Default { get; } = new OpenEdgeTimestampTimezoneTypeMapping("timestamp with time zone", System.Data.DbType.String);
+
         private static readonly MethodInfo GetStringMethod
             = typeof(DbDataReader).GetRuntimeMethod(nameof(DbDataReader.GetString), [typeof(int)])!;
 

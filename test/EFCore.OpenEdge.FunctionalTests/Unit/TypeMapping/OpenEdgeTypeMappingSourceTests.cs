@@ -74,6 +74,20 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.TypeMapping
             }
         }
 
+        /// <summary>Explicit character and binary types respect separate positive length facets.</summary>
+        [Theory]
+        [InlineData(typeof(string), "varchar", 64, "varchar(64)")]
+        [InlineData(typeof(string), "CHAR", 10, "CHAR(10)")]
+        [InlineData(typeof(byte[]), "varbinary", 128, "varbinary(128)")]
+        [InlineData(typeof(byte[]), "binary", 16, "binary(16)")]
+        [InlineData(typeof(string), "varchar(42)", 64, "varchar(42)")]
+        [InlineData(typeof(string), "varchar", null, "varchar")]
+        public void ExplicitStoreTypesPreserveLength(Type clrType, string storeType, int? size, string expectedType)
+        {
+            RelationalTypeMapping mapping = this._typeMappingSource.FindMapping(clrType, storeType, size: size);
+            mapping.StoreType.Should().Be(expectedType);
+        }
+
         /// <summary>Unsigned values must survive conversion even above the equivalent signed type's range.</summary>
         [Theory]
         [InlineData(ushort.MaxValue)]
