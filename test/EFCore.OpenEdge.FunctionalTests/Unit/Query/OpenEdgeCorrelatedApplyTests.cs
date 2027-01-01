@@ -132,6 +132,28 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Matches("ON \"\\w+\"[.]\"Id\" = \"\\w+\"[.]\"oe_join_\\d+\"", sql);
     }
 
+    /// <summary>A missing grandchild must not acquire the name of a present customer.</summary>
+    [Fact]
+    public void CarriesThePresenceMarkerAcrossNestedCollections()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Orders = customer.Orders.Where(order => order.Id > 1).Select(order => new
+            {
+                order.Id,
+                Items = order.OrderItems.Where(item => item.Id > 2)
+                    .Select(item => new { item.Id, Ancestor = customer.Name }).ToList()
+            }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("1 AS \"Ancestor\"", sql);
+        Assert.Matches("\"Ancestor\" IS NOT NULL THEN \"\\w+\"[.]\"Name\"", sql);
+        Assert.Contains("\"Id\" > 2", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()

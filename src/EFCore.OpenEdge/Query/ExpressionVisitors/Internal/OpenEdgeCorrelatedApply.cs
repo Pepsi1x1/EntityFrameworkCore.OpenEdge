@@ -58,6 +58,7 @@ internal static class OpenEdgeCorrelatedApply
         List<ProjectionExpression> projections = new List<ProjectionExpression>();
         Dictionary<string, SqlExpression> lifted = new Dictionary<string, SqlExpression>(StringComparer.OrdinalIgnoreCase);
         HashSet<string> locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { child };
+        collection = OpenEdgeNestedProjection.Lift(collection, parents, sql);
         collection = LiftInnerJoins(collection, locals, parents, sql);
 
         if (collection.Predicate is not { } predicate || !AreJoinsLocal(collection, locals, parents)
@@ -68,7 +69,21 @@ internal static class OpenEdgeCorrelatedApply
 
         foreach (ProjectionExpression projection in collection.Projection)
         {
-            if (projection.Expression is ColumnExpression column && parents.Contains(column.TableAlias))
+            if (projection.Expression is CaseExpression
+                {
+                    Operand: null, ElseResult: null,
+                    WhenClauses: [{ Test: SqlUnaryExpression { OperatorType: ExpressionType.NotEqual,
+                        Operand: ColumnExpression presence }, Result: ColumnExpression ancestor }]
+                } && parents.Contains(ancestor.TableAlias) && locals.Contains(presence.TableAlias))
+            {
+                // A nested optional join has already marked an absent child.
+                // Carry that marker through this scope, including an absent parent.
+                projections.Add(projection.Update(presence));
+                ColumnExpression marker = new ColumnExpression(projection.Alias, alias,
+                    presence.Type, presence.TypeMapping, true);
+                lifted.Add(projection.Alias, sql.Case([new CaseWhenClause(sql.IsNotNull(marker), ancestor)], null));
+            }
+            else if (projection.Expression is ColumnExpression column && parents.Contains(column.TableAlias))
             {
                 // A value taken from the parent is available outside the join. In an
                 // OUTER APPLY the entire projection is null when there was no child.
