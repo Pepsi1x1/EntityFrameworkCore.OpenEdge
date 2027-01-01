@@ -1,4 +1,5 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace EFCore.OpenEdge.SpecificationTests.Query;
@@ -8,4 +9,8 @@ public sealed class AdHocNavigationsQueryOpenEdgeTest(Microsoft.EntityFrameworkC
     : Microsoft.EntityFrameworkCore.Query.AdHocNavigationsQueryRelationalTestBase(fixture)
 {
     protected override ITestStoreFactory NonSharedTestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    protected override DbContextOptionsBuilder AddNonSharedOptions(DbContextOptionsBuilder builder)
+        => base.AddNonSharedOptions(builder)
+            .ConfigureOpenEdge(provider => provider.UseQuerySplittingBehavior(QuerySplittingBehavior.SingleQuery));
 }

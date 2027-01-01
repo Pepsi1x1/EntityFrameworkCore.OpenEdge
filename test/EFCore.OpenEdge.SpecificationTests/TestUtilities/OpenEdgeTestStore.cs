@@ -30,6 +30,28 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
         }
 
         /// <inheritdoc />
+        public override Task<TestStore> InitializeAsync(
+            IServiceProvider? serviceProvider,
+            Func<DbContext>? createContext,
+            Func<DbContext, Task>? seed = null,
+            Func<DbContext, Task>? clean = null)
+        {
+            if (!base.Shared)
+            {
+                // EF reuses a nonshared test store across unrelated models in the
+                // same class. Retire the previous session before rebuilding the schema.
+                if (base.ConnectionState == ConnectionState.Open)
+                {
+                    this.CloseConnection();
+                }
+
+                OdbcConnection.ReleaseObjectPool();
+            }
+
+            return base.InitializeAsync(serviceProvider, createContext, seed, clean);
+        }
+
+        /// <inheritdoc />
         public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder)
         {
             if (base.UseConnectionString)
