@@ -124,6 +124,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SelectExpression ProcessSelect(SelectExpression select)
             {
+                select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 foreach (ProjectionExpression projection in select.Projection)
                 {
                     if (projection.Alias.Length > OpenEdgeIdentifier.MAX_LENGTH)
