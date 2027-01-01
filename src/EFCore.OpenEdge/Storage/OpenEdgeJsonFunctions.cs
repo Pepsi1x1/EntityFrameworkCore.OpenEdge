@@ -28,6 +28,9 @@ public static class OpenEdgeJsonFunctions
     /// marks the first occurrence of a structurally equal JSON value.
     /// A leading + requests path existence with P-prefixed property names and
     /// I-prefixed indices. Present values including JSON null return 11, missing paths return 10.
+    /// $MX:outer:inner and $MN:outer:inner sum the maximum or minimum integer
+    /// per inner array. Both depths count property and array segments from zero.
+    /// The result is a presence marker followed by the signed sum, including zero.
     /// </summary>
     /// <param name="schema">The unquoted SQL owner of the function.</param>
     /// <returns>DDL for direct execution as command text on a Java-enabled SQL broker.</returns>
@@ -56,8 +59,16 @@ public static class OpenEdgeJsonFunctions
     // The OpenEdge Java cache loads the function itself but cannot resolve a local helper
     // class. Keep all parser state in this invocation, with one stack entry per open container.
     private const string FUNCTION_BODY = """
-        final String MISSING = "0";
-        if (doc == null || pointer == null) return MISSING;
+        if (doc == null || pointer == null) return "0";
+        boolean maximum = pointer.startsWith("$MX:");
+        boolean nested = maximum || pointer.startsWith("$MN:");
+        final String MISSING;
+        if (nested) MISSING = "10";
+        else MISSING = "0";
+        int outerDepth = -1;
+        long extreme = 0;
+        boolean hasValue = false;
+        java.math.BigInteger total = java.math.BigInteger.ZERO;
         final int MAX_DEPTH = 128;
         int count = 0;
         boolean measure = pointer.startsWith("#");
@@ -109,7 +120,7 @@ public static class OpenEdgeJsonFunctions
             offset = pointer.length();
         }
         String[] tokens = new String[MAX_DEPTH];
-        if (pointer.startsWith("!")) {
+        if (pointer.startsWith("!") || nested) {
             int colon = pointer.indexOf(':', 4);
             int slash = pointer.indexOf('/');
             if (colon < 5 || slash <= colon || pointer.charAt(3) != ':') return MISSING;
@@ -121,10 +132,18 @@ public static class OpenEdgeJsonFunctions
                 return MISSING;
             }
             if (arrayDepth < 0 || arrayDepth >= MAX_DEPTH) return MISSING;
+            if (nested) {
+                if (threshold <= arrayDepth + 1 || threshold >= MAX_DEPTH) return MISSING;
+                outerDepth = arrayDepth;
+                arrayDepth = (int)threshold;
+            }
             offset = slash;
         }
         while (offset < pointer.length()) {
-            if (pointer.charAt(offset++) != '/' || count == MAX_DEPTH) return MISSING;
+            // Leave a wildcard slot for every selected array.
+            if (count == outerDepth) count++;
+            if (count == arrayDepth) count++;
+            if (pointer.charAt(offset++) != '/' || count >= MAX_DEPTH) return MISSING;
             StringBuilder token = new StringBuilder();
             while (offset < pointer.length() && pointer.charAt(offset) != '/') {
                 char c = pointer.charAt(offset++);
@@ -140,15 +159,8 @@ public static class OpenEdgeJsonFunctions
             tokens[count++] = token.toString();
         }
 
-        if (rank) {
-            count = 1;
-        } else if (arrayDepth >= 0) {
-            if (arrayDepth >= count || count == MAX_DEPTH) return MISSING;
-            // Reserve one path segment for all elements of the selected array.
-            for (int token = count; token > arrayDepth; token--) tokens[token] = tokens[token - 1];
-            tokens[arrayDepth] = null;
-            count++;
-        }
+        if (rank) count = 1;
+        else if (arrayDepth >= count) return MISSING;
 
         final int VALUE = 0, FIRST = 1, KEY = 2, COLON = 3, AFTER = 4;
         int state = VALUE;
@@ -183,6 +195,7 @@ public static class OpenEdgeJsonFunctions
                 cursor++;
             }
             if (state == AFTER && depth == 0) {
+                if (cursor == length && nested) return "1" + total.toString();
                 if (cursor == length && arrayDepth >= 0) return Integer.toString(matches);
                 if (cursor == length && measure) return Integer.toString(arrayLength);
                 if (cursor == length && distinct) return mask.toString();
@@ -216,6 +229,10 @@ public static class OpenEdgeJsonFunctions
                         if (objects[depth]) component = java.util.Collections.emptyMap();
                         else component = java.util.Collections.emptyList();
                     }
+                    if (nested && selected[depth] && depth == arrayDepth && !objects[depth] && hasValue) {
+                        total = total.add(java.math.BigInteger.valueOf(extreme));
+                        hasValue = false;
+                    }
                     if (selected[depth] && depth == count) {
                         if (measure && !objects[depth]) arrayLength = indices[depth];
                         if (!measure && !distinct && arrayDepth < 0) result = doc.substring(starts[depth], cursor);
@@ -240,7 +257,7 @@ public static class OpenEdgeJsonFunctions
                             && tokens[parent].equals("I" + Integer.toString(indices[parent]));
                     } else {
                         selected[depth] = selected[parent] && parent < count
-                            && (parent == arrayDepth || tokens[parent].equals(Integer.toString(indices[parent])));
+                            && (parent == arrayDepth || parent == outerDepth || tokens[parent].equals(Integer.toString(indices[parent])));
                     }
                     indices[parent]++;
                     state = VALUE;
@@ -304,7 +321,7 @@ public static class OpenEdgeJsonFunctions
                         relative.add(decoded.toString());
                         if (element.containsKey(relative)) return MISSING;
                     }
-                    boolean match = selected[parent] && parent < count && parent != arrayDepth;
+                    boolean match = selected[parent] && parent < count && parent != arrayDepth && parent != outerDepth;
                     if (match) {
                         if (exists) match = tokens[parent].equals("P" + decoded.toString());
                         else match = tokens[parent].equals(decoded.toString());
@@ -389,7 +406,12 @@ public static class OpenEdgeJsonFunctions
                     result = doc.substring(start, cursor);
                 }
             }
-            if (capture && arrayDepth >= 0) {
+            if (capture && nested) {
+                if (number && (!hasValue || (maximum && value > extreme) || (!maximum && value < extreme))) {
+                    extreme = value;
+                    hasValue = true;
+                }
+            } else if (capture && arrayDepth >= 0) {
                 boolean included = rank && comparison.length() == 0 || (number
                     && ((comparison.equals("EQ") && value == threshold)
                     || (comparison.equals("NE") && value != threshold)

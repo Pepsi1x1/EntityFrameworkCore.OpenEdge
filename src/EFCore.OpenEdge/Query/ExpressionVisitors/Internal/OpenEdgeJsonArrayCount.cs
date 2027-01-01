@@ -34,6 +34,11 @@ internal static class OpenEdgeJsonArrayCount
     internal static SqlExpression? Translate(ScalarSubqueryExpression aggregate,
         ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
     {
+        if (OpenEdgeJsonNestedAggregate.Translate(aggregate, sql, mappings) is { } nested)
+        {
+            return nested;
+        }
+
         if (aggregate.Subquery is not
             {
                 IsDistinct: false,
