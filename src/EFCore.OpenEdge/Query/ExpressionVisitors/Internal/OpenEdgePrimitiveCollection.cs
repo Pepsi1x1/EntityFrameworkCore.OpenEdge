@@ -1,0 +1,366 @@
+#nullable enable
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.Json;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+
+namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
+
+/// <summary>Translates scalar operations on EF's flat JSON arrays of integers and booleans.</summary>
+internal static class OpenEdgePrimitiveCollection
+{
+    // Even one-digit elements need a separator or bracket each. An index at
+    // this bound is necessarily absent, even for the largest VARCHAR column.
+    private const int PAST_END = OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE / 2;
+
+    internal static SqlExpression? Translate(
+        MethodCallExpression call, ExpressionVisitor visitor, ISqlExpressionFactory sql)
+    {
+        Type? owner = call.Method.DeclaringType;
+        if (owner != typeof(Queryable) && owner != typeof(Enumerable))
+        {
+            return null;
+        }
+
+        string operation = call.Method.Name;
+        bool indexed = operation is nameof(Queryable.ElementAt) or nameof(Queryable.ElementAtOrDefault);
+        bool first = operation is nameof(Queryable.First) or nameof(Queryable.FirstOrDefault);
+        if ((!indexed && !first && operation is not (nameof(Queryable.Contains) or nameof(Queryable.Any) or nameof(Queryable.Count)))
+            || call.Arguments.Count != (indexed || operation == nameof(Queryable.Contains) ? 2 : 1)
+            || (indexed && call.Arguments[1].Type != typeof(int)))
+        {
+            return null;
+        }
+
+        // Leave entity navigations and other query roots for EF to translate
+        // before attempting to bind a collection as a scalar column.
+        if (call.Method.GetGenericArguments() is not [Type element]
+            || (element != typeof(int) && element != typeof(int?) && element != typeof(bool) && element != typeof(bool?)))
+        {
+            return null;
+        }
+
+        Expression source = call.Arguments[0];
+        Expression? take = ExtractPage(ref source, nameof(Queryable.Take));
+        Expression? skip = ExtractPage(ref source, nameof(Queryable.Skip));
+        if (source is MethodCallExpression { Method.Name: nameof(Queryable.AsQueryable), Arguments: [Expression input] } query
+            && query.Method.DeclaringType == typeof(Queryable))
+        {
+            source = input;
+        }
+
+        // Only visit the mapped property. Other operators, parameters, and inline
+        // values have their own ordering, filtering, and binding semantics.
+        if (source is not MemberExpression
+            && !(source is MethodCallExpression property && property.Method.DeclaringType == typeof(EF)
+                && property.Method.Name == nameof(EF.Property)))
+        {
+            return null;
+        }
+
+        if (visitor.Visit(source) is not ColumnExpression { TypeMapping: { } mapping } column
+            || !IsScalarArray(mapping))
+        {
+            return null;
+        }
+
+        SqlExpression list = Delimit(column, sql);
+        if (skip != null)
+        {
+            if (visitor.Visit(skip) is not SqlExpression offset)
+            {
+                return null;
+            }
+
+            list = Slice(list, offset, skip: true, sql);
+        }
+
+        if (take != null)
+        {
+            if (visitor.Visit(take) is not SqlExpression limit)
+            {
+                return null;
+            }
+
+            list = Slice(list, limit, skip: false, sql);
+        }
+
+        if (operation == nameof(Queryable.Contains))
+        {
+            return visitor.Visit(call.Arguments[1]) is SqlExpression item ? Contains(list, item, sql) : null;
+        }
+
+        if (first || indexed)
+        {
+            SqlExpression? index = first ? sql.Constant(0) : visitor.Visit(call.Arguments[1]) as SqlExpression;
+            bool useDefault = operation is nameof(Queryable.ElementAtOrDefault) or nameof(Queryable.FirstOrDefault);
+            return index == null ? null : Element(list, index, element, useDefault, sql);
+        }
+
+        return Cardinality(list, operation == nameof(Queryable.Any), sql);
+    }
+
+    private static Expression? ExtractPage(ref Expression source, string method)
+    {
+        if (source is not MethodCallExpression { Arguments: [Expression collection, Expression count] } call
+            || call.Method.Name != method || count.Type != typeof(int)
+            || (call.Method.DeclaringType != typeof(Queryable) && call.Method.DeclaringType != typeof(Enumerable)))
+        {
+            return null;
+        }
+
+        source = collection;
+        return count;
+    }
+
+    private static SqlExpression Cardinality(SqlExpression list, bool anyOnly, ISqlExpressionFactory sql)
+    {
+        SqlExpression length = Length(list, sql);
+        SqlExpression zero = sql.Constant(0);
+        SqlExpression boundaries = sql.Constant(2);
+        SqlExpression size = sql.Coalesce(length, zero);
+        SqlExpression any = sql.GreaterThan(size, boundaries);
+        if (anyOnly)
+        {
+            return any;
+        }
+
+        // Every separator belongs to the outer array. The nonempty check keeps
+        // [] distinct from a single element, including a single JSON null.
+        SqlExpression values = Replace(list, ",", string.Empty, sql);
+        SqlExpression withoutSeparators = Length(values, sql);
+        SqlExpression separators = sql.Subtract(length, withoutSeparators);
+        SqlExpression one = sql.Constant(1);
+        SqlExpression count = sql.Subtract(separators, one);
+        CaseWhenClause nonempty = new CaseWhenClause(any, count);
+        return sql.Case([nonempty], zero);
+    }
+
+    private static bool IsScalarArray(RelationalTypeMapping mapping)
+    {
+        // Quoted strings, custom JSON writers and nested arrays can all contain
+        // delimiters in an element. Never apply a token search to those mappings.
+        if (!string.Equals(mapping.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase)
+            || mapping.ElementTypeMapping is not { Converter: null } element)
+        {
+            return false;
+        }
+
+        return mapping.Converter switch
+        {
+            CollectionToJsonStringConverter<int> or CollectionToJsonStringConverter<int?>
+                => element.JsonValueReaderWriter is JsonInt32ReaderWriter,
+            CollectionToJsonStringConverter<bool> or CollectionToJsonStringConverter<bool?>
+                => element.JsonValueReaderWriter is JsonBoolReaderWriter,
+            _ => false
+        };
+    }
+
+    private static SqlExpression Delimit(ColumnExpression column, ISqlExpressionFactory sql)
+    {
+        SqlExpression result = Replace(column, " ", string.Empty, sql);
+        SqlExpression empty = sql.Constant(string.Empty);
+        ReadOnlySpan<int> whitespaceCodes = [9, 10, 13];
+        foreach (int code in whitespaceCodes)
+        {
+            SqlExpression character = sql.Constant(code);
+            SqlExpression whitespace = sql.Function("CHR", [character], false, [false], typeof(string));
+            result = sql.Function("REPLACE", [result, whitespace, empty], true, [true, false, false], typeof(string));
+        }
+
+        // Replace the two brackets in place. Each value (even the first and
+        // last) is now delimited on both sides without growing a full VARCHAR.
+        SqlExpression left = Replace(result, "[", ",", sql);
+        return Replace(left, "]", ",", sql);
+    }
+
+    private static SqlExpression Length(SqlExpression value, ISqlExpressionFactory sql)
+    {
+        // REPLACE can yield a right-padded character result on OpenEdge.
+        SqlExpression trimmed = sql.Function("RTRIM", [value], true, [true], typeof(string));
+        return sql.Function("LENGTH", [trimmed], true, [true], typeof(int));
+    }
+
+    private static SqlExpression Replace(SqlExpression value, string oldText, string newText, ISqlExpressionFactory sql)
+    {
+        SqlExpression before = sql.Constant(oldText);
+        SqlExpression after = sql.Constant(newText);
+        return sql.Function("REPLACE", [value, before, after], true, [true, false, false], typeof(string));
+    }
+
+    private static SqlExpression Slice(SqlExpression list, SqlExpression count, bool skip, ISqlExpressionFactory sql)
+    {
+        // Keep the delimiter at the boundary for subsequent searches. A missing
+        // boundary means an empty suffix for Skip or the entire input for Take.
+        SqlExpression bounded = Bound(count, index: false, sql);
+        SqlExpression boundary = Delimiter(list, bounded, 1, sql);
+        SqlExpression zero = sql.Constant(0);
+        SqlExpression found = sql.Function("NULLIF", [boundary, zero], true, [false, false], typeof(int));
+        if (skip)
+        {
+            return sql.Function("SUBSTRING", [list, found], true, [true, true], typeof(string));
+        }
+
+        SqlExpression length = Length(list, sql);
+        SqlExpression end = sql.Coalesce(found, length);
+        SqlExpression one = sql.Constant(1);
+        return sql.Function("SUBSTRING", [list, one, end], true, [true, false, true], typeof(string));
+    }
+
+    private static SqlExpression Bound(SqlExpression value, bool index, ISqlExpressionFactory sql)
+    {
+        // Negative Skip/Take counts behave as zero. A negative element index
+        // cannot identify a row. Bound before adding to avoid Int32 overflow.
+        int negative = index ? PAST_END : 0;
+        if (value is SqlConstantExpression { Value: int number } constant)
+        {
+            int bounded = number < 0 ? negative : Math.Min(number, PAST_END);
+            return sql.Constant(bounded, constant.IsSensitive);
+        }
+
+        SqlExpression zero = sql.Constant(0);
+        SqlExpression maximum = sql.Constant(PAST_END);
+        SqlExpression fallback = index ? maximum : zero;
+        SqlExpression below = sql.LessThan(value, zero);
+        SqlExpression above = sql.GreaterThan(value, maximum);
+        CaseWhenClause negativeValue = new CaseWhenClause(below, fallback);
+        CaseWhenClause largeValue = new CaseWhenClause(above, maximum);
+        return sql.Case([negativeValue, largeValue], value);
+    }
+
+    private static SqlExpression Delimiter(SqlExpression list, SqlExpression index, int offset, ISqlExpressionFactory sql)
+    {
+        SqlExpression occurrence;
+        if (index is SqlConstantExpression { Value: int number } constant)
+        {
+            occurrence = sql.Constant(number + offset, constant.IsSensitive);
+        }
+        else
+        {
+            SqlExpression adjustment = sql.Constant(offset);
+            occurrence = sql.Add(index, adjustment);
+        }
+
+        SqlExpression comma = sql.Constant(",");
+        SqlExpression one = sql.Constant(1);
+        return sql.Function("INSTR", [list, comma, one, occurrence], true, [true, false, false, true], typeof(int));
+    }
+
+    private static SqlExpression Element(
+        SqlExpression list, SqlExpression index, Type element, bool useDefault, ISqlExpressionFactory sql)
+    {
+        SqlExpression bounded = Bound(index, index: true, sql);
+        SqlExpression before = Delimiter(list, bounded, 1, sql);
+        SqlExpression after = Delimiter(list, bounded, 2, sql);
+        SqlExpression one = sql.Constant(1);
+        SqlExpression zero = sql.Constant(0);
+        SqlExpression start = sql.Add(before, one);
+        SqlExpression span = sql.Subtract(after, before);
+        SqlExpression distance = sql.Subtract(span, one);
+        // Missing and empty elements produce an empty substring, never a
+        // negative length. Strip both missing and JSON null before converting.
+        SqlExpression size = sql.Function("GREATEST", [zero, distance], true, [false, true], typeof(int));
+        SqlExpression text = sql.Function("SUBSTRING", [list, start, size], true, [true, true, true], typeof(string));
+        SqlExpression empty = sql.Constant(string.Empty);
+        SqlExpression trimmed = sql.Function("RTRIM", [text], true, [true], typeof(string));
+        // NULLIF also produces null from non-null inputs, so its null test
+        // cannot be simplified to a null test on the document.
+        SqlExpression token = sql.Function("NULLIF", [trimmed, empty], true, [false, false], typeof(string));
+        SqlExpression literalNull = sql.Constant("null");
+        SqlExpression scalar = sql.Function("NULLIF", [token, literalNull], true, [false, false], typeof(string));
+        SqlExpression value;
+        if (element == typeof(bool) || element == typeof(bool?))
+        {
+            // Translate JSON boolean literals to the numeric input required by BIT.
+            SqlExpression yes = sql.Constant("true");
+            SqlExpression no = sql.Constant("false");
+            SqlExpression isTrue = sql.Equal(scalar, yes);
+            SqlExpression isFalse = sql.Equal(scalar, no);
+            CaseWhenClause trueValue = new CaseWhenClause(isTrue, one);
+            CaseWhenClause falseValue = new CaseWhenClause(isFalse, zero);
+            value = sql.Case([trueValue, falseValue], null);
+        }
+        else
+        {
+            value = sql.Convert(scalar, typeof(int));
+        }
+
+        if (useDefault && Nullable.GetUnderlyingType(element) == null)
+        {
+            value = sql.Coalesce(value, zero);
+        }
+
+        return element == typeof(bool) || element == typeof(bool?) ? sql.Convert(value, typeof(bool)) : value;
+    }
+
+    private static SqlExpression? Contains(SqlExpression values, SqlExpression item, ISqlExpressionFactory sql)
+    {
+        SqlExpression? needle = Token(item, sql);
+        if (needle == null)
+        {
+            return null;
+        }
+
+        // A JSON integer can spell zero as -0.
+        SqlExpression list = Replace(values, "-0", "0", sql);
+        SqlExpression position = sql.Function("LOCATE", [needle, list], true, [false, true], typeof(int));
+        SqlExpression zero = sql.Constant(0);
+        SqlExpression found = sql.Coalesce(position, zero);
+        return sql.GreaterThan(found, zero);
+    }
+
+    private static SqlExpression? Token(SqlExpression value, ISqlExpressionFactory sql)
+    {
+        if (value is SqlConstantExpression constant)
+        {
+            string? literal = constant.Value switch
+            {
+                null => "null",
+                bool flag => flag ? "true" : "false",
+                int number => number.ToString(CultureInfo.InvariantCulture),
+                _ => null
+            };
+            return literal == null ? null : sql.Constant("," + literal + ",");
+        }
+
+        if (value is not (ColumnExpression or SqlParameterExpression) || value.TypeMapping?.Converter != null)
+        {
+            return null;
+        }
+
+        SqlExpression token;
+        if (value.Type == typeof(int))
+        {
+            SqlExpression comma = sql.Constant(",");
+            SqlExpression text = sql.Convert(value, typeof(string));
+            SqlExpression end = sql.Function("RTRIM", [text], true, [true], typeof(string));
+            SqlExpression digits = sql.Function("LTRIM", [end], true, [true], typeof(string));
+            SqlExpression prefix = sql.Function("CONCAT", [comma, digits], true, [false, true], typeof(string));
+            token = sql.Function("CONCAT", [prefix, comma], true, [true, false], typeof(string));
+        }
+        else if (value.Type == typeof(bool))
+        {
+            SqlExpression yes = sql.Constant(",true,");
+            SqlExpression no = sql.Constant(",false,");
+            CaseWhenClause whenTrue = new CaseWhenClause(value, yes);
+            token = sql.Case([whenTrue], no);
+        }
+        else
+        {
+            return null;
+        }
+
+        SqlExpression missing = sql.IsNull(value);
+        SqlExpression literalNull = sql.Constant(",null,");
+        CaseWhenClause whenNull = new CaseWhenClause(missing, literalNull);
+        return sql.Case([whenNull], token);
+    }
+}

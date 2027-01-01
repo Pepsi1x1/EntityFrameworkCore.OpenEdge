@@ -31,6 +31,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
         {
+            if (OpenEdgePrimitiveCollection.Translate(methodCallExpression, this, this._sql) is { } collection)
+            {
+                return collection;
+            }
+
             if (methodCallExpression.Method.DeclaringType == typeof(Enumerable)
                 && methodCallExpression.Method.Name == nameof(Enumerable.Any)
                 && methodCallExpression.Arguments is [Expression source]
