@@ -188,7 +188,8 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
 
         protected override void ForeignKeyConstraint(AddForeignKeyOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
-            if (operation.OnDelete is not (ReferentialAction.NoAction or ReferentialAction.Restrict)
+            if ((operation.OnDelete is not (ReferentialAction.NoAction or ReferentialAction.Restrict)
+                    && !IsOwnershipConstraint(operation, model))
                 || operation.OnUpdate is not (ReferentialAction.NoAction or ReferentialAction.Restrict))
             {
                 throw new NotSupportedException("OpenEdge foreign keys cannot cascade in the database. Configure ClientCascade or NoAction.");
@@ -208,6 +209,24 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 string keys = base.ColumnList(operation.PrincipalColumns);
                 builder.Append($" ({keys})");
             }
+        }
+
+        private static bool IsOwnershipConstraint(AddForeignKeyOperation operation, IModel model)
+        {
+            // EF requires Cascade metadata for ownership. SaveChanges deletes tracked owned rows
+            // before the parent. Keep the database FK restrictive so an unloaded row cannot be orphaned.
+            if (model == null || operation.OnDelete != ReferentialAction.Cascade || operation.Name == null)
+            {
+                return false;
+            }
+
+            ITable table = model.GetRelationalModel().FindTable(operation.Table, operation.Schema);
+            IForeignKeyConstraint constraint = table?.ForeignKeyConstraints.FirstOrDefault(candidate =>
+                candidate.Name == operation.Name && candidate.PrincipalTable.Name == operation.PrincipalTable
+                && candidate.PrincipalTable.Schema == operation.PrincipalSchema
+                && candidate.Columns.Select(column => column.Name).SequenceEqual(operation.Columns));
+            return constraint != null && constraint.MappedForeignKeys.Any()
+                && constraint.MappedForeignKeys.All(key => key.IsOwnership);
         }
 
         protected override void Generate(CreateSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)

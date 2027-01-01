@@ -10,6 +10,32 @@ namespace Microsoft.EntityFrameworkCore
     /// <summary>Configures property value generation for OpenEdge.</summary>
     public static class OpenEdgePropertyBuilderExtensions
     {
+        /// <summary>Uses an OpenEdge sequence for generated integer keys configured by a model convention.</summary>
+        public static IConventionPropertyBuilder? UseOpenEdgeSequence(
+            this IConventionPropertyBuilder propertyBuilder, string name, string schema, bool fromDataAnnotation = false)
+        {
+            ArgumentNullException.ThrowIfNull(propertyBuilder);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            ArgumentException.ThrowIfNullOrWhiteSpace(schema);
+            Type type = propertyBuilder.Metadata.ClrType;
+            if (type == typeof(int))
+            {
+                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<int>(name, schema), fromDataAnnotation);
+            }
+
+            if (type == typeof(long))
+            {
+                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<long>(name, schema), fromDataAnnotation);
+            }
+
+            if (type == typeof(short))
+            {
+                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<short>(name, schema), fromDataAnnotation);
+            }
+
+            return null;
+        }
+
         /// <summary>
         /// Gets a value from the specified OpenEdge sequence when an entity with an unset key is added.
         /// Declare the sequence with <c>ModelBuilder.HasSequence</c> if EF should create it in migrations.

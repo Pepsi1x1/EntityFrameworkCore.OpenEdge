@@ -1,5 +1,3 @@
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions.Infrastructure;
 
@@ -20,17 +18,11 @@ namespace EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal
             RelationalMaxIdentifierLengthConvention identifierLength = new RelationalMaxIdentifierLengthConvention(
                 MAX_IDENTIFIER_LENGTH, base.Dependencies, base.RelationalDependencies);
             conventions.Add(identifierLength);
-            OpenEdgeDeleteConvention delete = new OpenEdgeDeleteConvention(base.Dependencies);
-            conventions.Replace<CascadeDeleteConvention>(delete);
+            OpenEdgeJoinTableConvention joins = new OpenEdgeJoinTableConvention();
+            ConventionSet.AddBefore(conventions.ModelFinalizingConventions, joins, typeof(SharedTableConvention));
+            conventions.Add(new OpenEdgeForeignKeyNameConvention());
+            conventions.Add(new OpenEdgeDeleteConvention());
             return conventions;
-        }
-
-        private sealed class OpenEdgeDeleteConvention(ProviderConventionSetBuilderDependencies dependencies)
-            : CascadeDeleteConvention(dependencies)
-        {
-            // OpenEdge enforces the relationship but has no ON DELETE CASCADE clause.
-            protected override DeleteBehavior GetTargetDeleteBehavior(IConventionForeignKey foreignKey)
-                => foreignKey.IsRequired ? DeleteBehavior.ClientCascade : DeleteBehavior.ClientSetNull;
         }
     }
 }
