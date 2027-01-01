@@ -10,7 +10,7 @@ using Xunit.Abstractions;
 
 namespace EFCore.OpenEdge.FunctionalTests.Update
 {
-    public class ConcurrencyTests : ECommerceTestBase
+    public class ConcurrencyTests : ECommerceTestBase, IClassFixture<ConcurrentConnectionPool>
     {
         private readonly ITestOutputHelper _output;
 
