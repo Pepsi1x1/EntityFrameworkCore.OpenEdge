@@ -3,13 +3,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 
-/// <summary>Turns structural JSON collections into a query over their zero-based positions.</summary>
+/// <summary>Turns bounded JSON collections into a query over their zero-based positions.</summary>
 internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : RelationalQueryableMethodTranslatingExpressionVisitor
 {
     internal OpenEdgeQueryableMethodTranslatingExpressionVisitor(
@@ -44,27 +45,13 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
 
     protected override ShapedQueryExpression? TransformJsonQueryToTable(JsonQueryExpression jsonQueryExpression)
     {
-        if (!jsonQueryExpression.IsCollection || !OpenEdgeJsonScalar.IsBounded(jsonQueryExpression.JsonColumn))
+        if (!jsonQueryExpression.IsCollection || !OpenEdgeJsonScalar.IsBounded(jsonQueryExpression.JsonColumn)
+            || this.CreatePositions(jsonQueryExpression.JsonColumn, jsonQueryExpression.Path) is not { } rowset)
         {
             return base.TransformJsonQueryToTable(jsonQueryExpression);
         }
 
-        // The inline collection gives EF a unique table alias, an integer identifier
-        // and its natural ordering. Substitute a full ordinal source before composition.
-        InlineQueryRootExpression seed = new InlineQueryRootExpression([Expression.Constant(0)], typeof(int));
-        if (base.TranslateInlineQueryRoot(seed) is not { QueryExpression: SelectExpression
-            { Tables: [ValuesExpression values], Orderings: [{ Expression: ColumnExpression ordinal }] } select } query)
-        {
-            return base.TransformJsonQueryToTable(jsonQueryExpression);
-        }
-
-        FromSqlExpression positions = OpenEdgeJsonOrdinals.Create(values.Alias, ordinal.Name);
-        ReplacingExpressionVisitor.Replace(values, positions, select);
-        ISqlExpressionFactory sql = base.RelationalDependencies.SqlExpressionFactory;
-        SqlExpression length = OpenEdgeJsonScalar.ArrayLength(
-            jsonQueryExpression, sql, base.RelationalDependencies.TypeMappingSource);
-        select.ApplyPredicate(sql.LessThan(ordinal, length));
-
+        (ShapedQueryExpression query, SelectExpression select, ColumnExpression ordinal) = rowset;
         // Retain the JSON owner key and every path segment. EF can then bind scalar
         // member access and materialize the complete element with its own JSON reader.
         JsonQueryExpression element = jsonQueryExpression.BindCollectionElement(ordinal);
@@ -74,5 +61,70 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
         RelationalStructuralTypeShaperExpression shaper = new RelationalStructuralTypeShaperExpression(
             element.StructuralType, binding, nullable: false);
         return query.UpdateShaperExpression(shaper);
+    }
+
+    protected override ShapedQueryExpression? TranslateContains(ShapedQueryExpression source, Expression item)
+    {
+        // OpenEdge rejects a correlated token lookup in an IN subquery's SELECT
+        // list. Let EF translate equality in EXISTS, retaining null compensation.
+        Type type = Nullable.GetUnderlyingType(item.Type) ?? item.Type;
+        if (source.QueryExpression is SelectExpression
+            {
+                Tables: [FromSqlExpression positions], Limit: null, Offset: null, GroupBy.Count: 0, Having: null
+            } && positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION) != null
+            && source.ShaperExpression.Type == item.Type
+            && (type == typeof(int) || type == typeof(bool) || type == typeof(string) || type == typeof(DateTime)))
+        {
+            ParameterExpression element = Expression.Parameter(item.Type, "element");
+            BinaryExpression equality = Expression.Equal(element, item);
+            return base.TranslateAny(source, Expression.Lambda(equality, element));
+        }
+
+        return base.TranslateContains(source, item);
+    }
+
+    protected override ShapedQueryExpression? TranslatePrimitiveCollection(
+        SqlExpression sqlExpression, IProperty? property, string tableAlias)
+    {
+        if (sqlExpression is not ColumnExpression { TypeMapping.ElementTypeMapping: RelationalTypeMapping mapping } column
+            || property?.GetElementType() is not { } element || !OpenEdgePrimitiveCollection.IsBoundedArray(column)
+            || this.CreatePositions(column, []) is not { } rowset)
+        {
+            return base.TranslatePrimitiveCollection(sqlExpression, property, tableAlias);
+        }
+
+        (ShapedQueryExpression query, SelectExpression select, ColumnExpression ordinal) = rowset;
+        JsonScalarExpression value = new JsonScalarExpression(
+            column, [new PathSegment(ordinal)], mapping.ClrType, mapping, element.IsNullable);
+        ProjectionMember member = new ProjectionMember();
+        select.ReplaceProjection(new Dictionary<ProjectionMember, Expression> { [member] = value });
+        Type result = element.ClrType;
+        Type bindingType = result.IsValueType && Nullable.GetUnderlyingType(result) == null
+            ? typeof(Nullable<>).MakeGenericType(result)
+            : result;
+        Expression binding = new ProjectionBindingExpression(select, member, bindingType);
+        return query.UpdateShaperExpression(bindingType == result ? binding : Expression.Convert(binding, result));
+    }
+
+    private (ShapedQueryExpression Query, SelectExpression Select, ColumnExpression Position)? CreatePositions(
+        ColumnExpression document, IReadOnlyList<PathSegment> path)
+    {
+        // The inline collection gives EF a unique table alias, an integer identifier
+        // and its natural ordering. Substitute a full ordinal source before composition.
+        InlineQueryRootExpression seed = new InlineQueryRootExpression([Expression.Constant(0)], typeof(int));
+        if (base.TranslateInlineQueryRoot(seed) is not { QueryExpression: SelectExpression
+            { Tables: [ValuesExpression values], Orderings: [{ Expression: ColumnExpression ordinal }] } select } query)
+        {
+            return null;
+        }
+
+        FromSqlExpression positions = OpenEdgeJsonOrdinals.Create(values.Alias, ordinal.Name);
+        ReplacingExpressionVisitor.Replace(values, positions, select);
+        ISqlExpressionFactory sql = base.RelationalDependencies.SqlExpressionFactory;
+        SqlExpression length = OpenEdgeJsonScalar.ArrayLength(
+            document, path, sql, base.RelationalDependencies.TypeMappingSource);
+        select.ApplyPredicate(sql.LessThan(ordinal, length));
+
+        return (query, select, ordinal);
     }
 }

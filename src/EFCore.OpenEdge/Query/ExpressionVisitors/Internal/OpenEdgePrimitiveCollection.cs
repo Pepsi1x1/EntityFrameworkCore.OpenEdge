@@ -4,6 +4,7 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using EntityFrameworkCore.OpenEdge.Storage;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
@@ -14,7 +15,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 
-/// <summary>Translates scalar operations on EF's flat JSON arrays of integers and booleans.</summary>
+/// <summary>Validates EF primitive array mappings and translates scalar operations on individual tokens.</summary>
 internal static class OpenEdgePrimitiveCollection
 {
     // Even one-digit elements need a separator or bracket each. An index at
@@ -43,7 +44,8 @@ internal static class OpenEdgePrimitiveCollection
         // Leave entity navigations and other query roots for EF to translate
         // before attempting to bind a collection as a scalar column.
         if (call.Method.GetGenericArguments() is not [Type element]
-            || (element != typeof(int) && element != typeof(int?) && element != typeof(bool) && element != typeof(bool?)))
+            || (element != typeof(int) && element != typeof(int?) && element != typeof(bool) && element != typeof(bool?)
+                && element != typeof(string) && element != typeof(DateTime) && element != typeof(DateTime?)))
         {
             return null;
         }
@@ -66,10 +68,25 @@ internal static class OpenEdgePrimitiveCollection
             return null;
         }
 
-        if (visitor.Visit(source) is not ColumnExpression { TypeMapping: { } mapping } column
-            || !IsScalarArray(mapping))
+        if (visitor.Visit(source) is not ColumnExpression { TypeMapping: { } mapping } column)
         {
             return null;
+        }
+
+        if (!IsScalarArray(mapping))
+        {
+            // Quoted array values can contain commas, escapes and brackets.
+            // Resolve their exact position with the JSON parser instead.
+            if ((!first && !indexed) || skip != null || take != null || !IsBoundedArray(column)
+                || mapping.ElementTypeMapping is not RelationalTypeMapping itemMapping
+                || element == typeof(DateTime) && operation is nameof(Queryable.FirstOrDefault) or nameof(Queryable.ElementAtOrDefault))
+            {
+                return null;
+            }
+
+            SqlExpression? position = first ? sql.Constant(0) : visitor.Visit(call.Arguments[1]) as SqlExpression;
+            return position == null ? null : new JsonScalarExpression(column,
+                [new PathSegment(sql.ApplyDefaultTypeMapping(position))], itemMapping.ClrType, itemMapping, nullable: true);
         }
 
         SqlExpression list = Delimit(column, sql);
@@ -142,6 +159,24 @@ internal static class OpenEdgePrimitiveCollection
         SqlExpression count = sql.Subtract(separators, one);
         CaseWhenClause nonempty = new CaseWhenClause(any, count);
         return sql.Case([nonempty], zero);
+    }
+
+    internal static bool IsBoundedArray(ColumnExpression column)
+    {
+        if (column.TypeMapping is not { Size: > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH,
+                ElementTypeMapping: { Converter: null } element } mapping
+            || !string.Equals(mapping.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return mapping.Converter switch
+        {
+            CollectionToJsonStringConverter<string> => element.JsonValueReaderWriter is JsonStringReaderWriter,
+            CollectionToJsonStringConverter<DateTime> or CollectionToJsonStringConverter<DateTime?>
+                => element.JsonValueReaderWriter is JsonDateTimeReaderWriter,
+            _ => IsScalarArray(mapping)
+        };
     }
 
     private static bool IsScalarArray(RelationalTypeMapping mapping)

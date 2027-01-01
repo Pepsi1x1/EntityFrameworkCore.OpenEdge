@@ -1,0 +1,139 @@
+#nullable enable
+
+using System;
+using System.Linq;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
+
+/// <summary>Exercises composition over bounded primitive arrays without connecting to a database.</summary>
+public sealed class OpenEdgeBoundedPrimitiveCollectionTests
+{
+    /// <summary>The predicate uses the typed value at the current ordinal.</summary>
+    [Fact]
+    public void CountsMatchingIntegers()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Readings.Count(value => value > 1) == 2).ToQueryString();
+        Assert.Contains("\"App\".\"EF_JSON_TOKEN\"", sql);
+        Assert.Contains(" > 1", sql);
+        Assert.Contains("COUNT(*)", sql);
+    }
+
+    /// <summary>Flattening must retain repeated values and correlate each reading to its own row.</summary>
+    [Fact]
+    public void FlattensFilteredArray()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().SelectMany(entry => entry.Readings.Where(value => value > 0),
+            (entry, value) => new { entry.Id, Value = value }).ToQueryString();
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("INNER JOIN", sql);
+        Assert.Contains("'#'", sql);
+        Assert.Contains(" > 0", sql);
+    }
+
+    /// <summary>JSON decoding prevents commas and brackets inside strings from changing element boundaries.</summary>
+    [Fact]
+    public void ReadsAnExactStringIndex()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Names[1] == "a,b]").ToQueryString();
+        Assert.Contains("\"Names\", '/1'", sql);
+        Assert.Contains("'a,b]'", sql);
+        Assert.DoesNotContain("INSTR(", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>UTC JSON values use an ISO separator and a timezone marker absent from OpenEdge TIMESTAMP.</summary>
+    [Fact]
+    public void ReadsAnExactDateTimeIndex()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Times[1] == new DateTime(2020, 1, 10, 12, 30, 0, DateTimeKind.Utc))
+            .ToQueryString();
+        Assert.Contains("\"Times\", '/1'", sql);
+        Assert.Contains("'T'", sql);
+        Assert.Contains("'Z'", sql);
+        Assert.Contains(" AS timestamp)", sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A JSON null element belongs to the collection only at an existing array position.</summary>
+    [Fact]
+    public void SearchesForNullElements()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().Where(entry => entry.Names.Contains(null)).ToQueryString();
+        Assert.Contains("'#'", sql);
+        Assert.Contains("IS NULL", sql);
+        Assert.Contains("EF_JSON_TOKEN", sql);
+    }
+
+    /// <summary>Both filtered and unfiltered membership keep correlated values out of the SQL projection.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TestsMembershipInsideTheSubquery(bool filtered)
+    {
+        using ArrayContext context = CreateContext();
+        IQueryable<Entry> entries = context.Set<Entry>();
+        string sql = filtered
+            ? entries.Where(entry => entry.Readings.Where(value => value > 1).Contains(11)).ToQueryString()
+            : entries.Where(entry => entry.Names.Contains("10")).ToQueryString();
+
+        Assert.Contains("EXISTS", sql);
+        Assert.DoesNotContain(" IN (", sql);
+        Assert.Contains(filtered ? " = 11" : " = '10'", sql);
+        if (filtered)
+        {
+            Assert.Contains(" > 1", sql);
+        }
+    }
+
+    /// <summary>Counting a filtered page must preserve both the predicate and the requested window.</summary>
+    [Fact]
+    public void CountsTheFilteredPage()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>()
+            .Where(entry => entry.Readings.Where(value => value > 1).Skip(1).Take(2).Count() == 1)
+            .ToQueryString();
+
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains(" > 1", sql);
+        Assert.Contains("LEAST(", sql);
+        Assert.Contains("GREATEST(", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("FETCH FIRST", sql);
+    }
+
+    private static ArrayContext CreateContext()
+    {
+        DbContextOptions<ArrayContext> options = new DbContextOptionsBuilder<ArrayContext>().UseOpenEdge("DSN=Offline").Options;
+        return new ArrayContext(options);
+    }
+
+    private sealed class ArrayContext(DbContextOptions<ArrayContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Entry>(entity =>
+            {
+                entity.ToTable("Entries", "App");
+                entity.PrimitiveCollection(entry => entry.Readings).HasMaxLength(4096);
+                entity.PrimitiveCollection(entry => entry.Names).HasMaxLength(4096);
+                entity.PrimitiveCollection(entry => entry.Times).HasMaxLength(4096);
+            });
+        }
+    }
+
+    private sealed class Entry
+    {
+        public int Id { get; set; }
+        public int[] Readings { get; set; } = [];
+        public string?[] Names { get; set; } = [];
+        public DateTime[] Times { get; set; } = [];
+    }
+}

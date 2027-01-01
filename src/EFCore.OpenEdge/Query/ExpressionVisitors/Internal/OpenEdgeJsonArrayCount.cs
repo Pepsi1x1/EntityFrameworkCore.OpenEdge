@@ -19,11 +19,21 @@ internal static class OpenEdgeJsonArrayCount
     {
         if (aggregate.Subquery is not
             {
-                Tables: [FromSqlExpression positions], Predicate: { } predicate, IsDistinct: false,
+                IsDistinct: false,
                 Limit: null, Offset: null, Having: null, GroupBy.Count: 0, Orderings.Count: 0,
                 Projection: [{ Expression: SqlFunctionExpression
                     { Name: "COUNT", IsBuiltIn: true, Arguments: [SqlFragmentExpression { Sql: "*" }] } }]
-            }
+            })
+        {
+            return null;
+        }
+
+        if (aggregate.Subquery is { Tables: [SelectExpression page], Predicate: null })
+        {
+            return CountPage(aggregate, page, sql);
+        }
+
+        if (aggregate.Subquery is not { Tables: [FromSqlExpression positions], Predicate: { } predicate }
             || positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION)?.Value is not string name)
         {
             return null;
@@ -65,6 +75,46 @@ internal static class OpenEdgeJsonArrayCount
         // owner is absent and OpenEdge propagates NULL before invoking Java.
         SqlExpression count = sql.Coalesce(result, sql.Constant(0, result.TypeMapping));
         return aggregate.Type == count.Type ? count : sql.Convert(count, aggregate.Type, aggregate.TypeMapping);
+    }
+
+    private static SqlExpression? CountPage(ScalarSubqueryExpression aggregate,
+        SelectExpression page, ISqlExpressionFactory sql)
+    {
+        if (page is not { Tables: [FromSqlExpression positions], IsDistinct: false, GroupBy.Count: 0, Having: null }
+            || positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION) == null
+            || page is { Offset: null, Limit: null } || aggregate.Type != typeof(int)
+            || page.Offset is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression)
+            || page.Limit is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression))
+        {
+            return null;
+        }
+
+        // A page changes cardinality independently of the order of the rows.
+        // OpenEdge cannot see the outer document inside a derived OFFSET/FETCH,
+        // so count the filtered rows first, then apply Skip and Take to the count.
+        SelectExpression allRows = aggregate.Subquery.Update(
+            page.Tables, page.Predicate, [], null, aggregate.Subquery.Projection, [], null, null);
+        SqlExpression count = aggregate.Update(allRows);
+        SqlExpression zero = sql.Constant(0, aggregate.TypeMapping);
+        if (page.Offset != null)
+        {
+            SqlExpression skipped = Nonnegative(page.Offset);
+            SqlExpression remaining = sql.Subtract(count, skipped);
+            count = Nonnegative(remaining);
+        }
+
+        if (page.Limit != null)
+        {
+            SqlExpression limit = Nonnegative(page.Limit);
+            count = sql.Function("LEAST", [count, limit], false, [false, false], typeof(int), aggregate.TypeMapping);
+        }
+
+        return count;
+
+        SqlExpression Nonnegative(SqlExpression value)
+            => value is SqlConstantExpression { Value: int number } literal
+                ? sql.Constant(Math.Max(0, number), literal.IsSensitive, aggregate.TypeMapping)
+                : sql.Function("GREATEST", [zero, value], false, [false, false], typeof(int), aggregate.TypeMapping);
     }
 
     private static SqlExpression? Comparison(SqlExpression filter, ColumnExpression document,

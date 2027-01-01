@@ -20,11 +20,12 @@ internal static class OpenEdgeJsonScalar
             && string.Equals(document.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase)
             && document.Size is > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH;
 
-    internal static SqlExpression ArrayLength(JsonQueryExpression array, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+    internal static SqlExpression ArrayLength(ColumnExpression document, IReadOnlyList<PathSegment> segments,
+        ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
     {
         RelationalTypeMapping text = mappings.GetMapping(typeof(string));
-        SqlExpression path = Pointer(array.Path, sql, text, length: true);
-        SqlExpression count = Lookup(array.JsonColumn, path, sql, text);
+        SqlExpression path = Pointer(segments, sql, text, length: true);
+        SqlExpression count = Lookup(document, path, sql, text);
         return sql.Convert(count, typeof(int), mappings.GetMapping(typeof(int)));
     }
 
@@ -32,8 +33,8 @@ internal static class OpenEdgeJsonScalar
     {
         // OpenEdge rejects CLOB arguments to scalar functions. Even an explicit
         // conversion of a nonempty CLOB to VARCHAR can silently return empty text.
-        if (scalar.Path.Count == 0 || scalar.Json is not ColumnExpression { TypeMapping: OpenEdgeJsonTypeMapping document } column
-            || !string.Equals(document.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
+        if (scalar.Path.Count == 0 || scalar.Json is not ColumnExpression column
+            || !IsBounded(column) && !OpenEdgePrimitiveCollection.IsBoundedArray(column))
         {
             return scalar;
         }
@@ -58,6 +59,13 @@ internal static class OpenEdgeJsonScalar
         {
             value = sql.Function("REPLACE", [value, sql.Constant("T", text), sql.Constant(" ", text)],
                 nullable: true, argumentsPropagateNullability: [true, false, false], typeof(string), text);
+            if (column.TypeMapping?.ElementTypeMapping != null)
+            {
+                // DateTime's JSON writer appends Z for UTC. OpenEdge TIMESTAMP
+                // holds the calendar fields without a timezone suffix.
+                value = sql.Function("REPLACE", [value, sql.Constant("Z", text), sql.Constant(string.Empty, text)],
+                    nullable: true, argumentsPropagateNullability: [true, false, false], typeof(string), text);
+            }
         }
 
         return sql.Convert(value, scalar.Type, mapping);
