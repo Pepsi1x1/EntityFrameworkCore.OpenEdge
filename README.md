@@ -109,6 +109,10 @@ Use `DeleteBehavior.SetNull` instead to keep the dependents when all foreign key
 
 The database foreign key remains restrictive. Direct SQL and `ExecuteDelete` bypass these actions. Use separate tables with acyclic delete paths and tracked table deletes. Ownership links, stored procedure deletes and paths that revisit a table name are unsupported.
 
+### Querying a view through a mapped function
+
+OpenEdge SQL functions return scalar values. For a parameterless table-valued function mapped with `HasDbFunction` or `ToFunction`, create a view with the same name, schema and result columns. The provider queries that view directly and leaves its creation to your deployment. Built-in functions and functions with parameters keep their call syntax. OpenEdge does not support native parameterized table-valued functions.
+
 ### Indexed byte reads
 
 For a bounded `byte[]` property, import `EntityFrameworkCore.OpenEdge.Storage` and call

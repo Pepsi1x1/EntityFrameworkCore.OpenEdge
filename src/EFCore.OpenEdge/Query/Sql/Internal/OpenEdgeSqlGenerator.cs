@@ -69,6 +69,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             return tableExpression;
         }
 
+        protected override Expression VisitTableValuedFunction(TableValuedFunctionExpression function)
+        {
+            if (function.IsBuiltIn || function.Arguments.Count != 0)
+            {
+                return base.VisitTableValuedFunction(function);
+            }
+
+            // A parameterless table function is a named relation in OpenEdge.
+            // Keep its mapped schema and alias when reading the backing view.
+            ISqlGenerationHelper helper = base.Dependencies.SqlGenerationHelper;
+            string view = helper.DelimitIdentifier(function.Name, function.Schema);
+            string alias = helper.DelimitIdentifier(function.Alias);
+            base.Sql.Append(view).Append(base.AliasSeparator).Append(alias);
+            return function;
+        }
+
         protected override Expression VisitColumn(ColumnExpression columnExpression)
         {
             if (this._writeTarget == null || columnExpression.TableAlias != this._writeTarget.Alias)

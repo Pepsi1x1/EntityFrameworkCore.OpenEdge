@@ -126,5 +126,26 @@ internal static class OpenEdgeUdfDefinitions
             return Math.addExact(x, y);
             END
             """;
+
+        // OpenEdge disallows TOP in a view. Rank the live totals by counting
+        // products ahead of each one, with the product ID breaking ties.
+        // The fixture resets views in reverse creation order before dropping tables.
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."ProductSales" ("ProductId", "AmountSold") AS
+            SELECT "ProductId", CAST(SUM("Quantity") AS INTEGER)
+            FROM "{{owner}}"."LineItem"
+            GROUP BY "ProductId"
+            """;
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."GetTopTwoSellingProducts" AS
+            SELECT s."ProductId", s."AmountSold"
+            FROM "{{owner}}"."ProductSales" s
+            WHERE (
+                SELECT COUNT(*)
+                FROM "{{owner}}"."ProductSales" p
+                WHERE p."AmountSold" > s."AmountSold"
+                   OR (p."AmountSold" = s."AmountSold" AND p."ProductId" < s."ProductId")
+            ) < 2
+            """;
     }
 }

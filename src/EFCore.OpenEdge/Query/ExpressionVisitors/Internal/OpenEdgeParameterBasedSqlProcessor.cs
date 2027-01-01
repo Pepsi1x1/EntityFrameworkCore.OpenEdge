@@ -142,6 +142,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     SelectExpression select => this.ProcessSelect(select),
                     ScalarSubqueryExpression scalar => this.ProcessScalar(scalar),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
+                    InExpression membership => this.ProcessMembership(membership),
                     ExistsExpression { Subquery.GroupBy.Count: > 0 } exists => OpenEdgeGroupedExists.Rewrite(exists, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
                     UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
@@ -156,6 +157,19 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                         when function.Type == typeof(bool) => this.ProcessBooleanCoalesce(function, arguments),
                     _ => visited
                 };
+            }
+
+            private SqlExpression ProcessMembership(InExpression membership)
+            {
+                if (OpenEdgeSearchCondition.IsPredicate(membership.Item))
+                {
+                    // IN compares scalar values. UNKNOWN must remain NULL even when
+                    // both true and false are present in the list.
+                    SqlExpression item = this.AsCaseResult(membership.Item, preserveUnknown: true);
+                    membership = membership.Update(item, membership.Subquery, membership.Values, membership.ValuesParameter);
+                }
+
+                return membership;
             }
 
             private SqlExpression ProcessScalar(ScalarSubqueryExpression scalar)
