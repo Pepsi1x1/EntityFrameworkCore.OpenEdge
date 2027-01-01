@@ -39,6 +39,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IModelValidator, OpenEdgeModelValidator>()
                 .TryAdd<IModelCacheKeyFactory, OpenEdgeModelCacheKeyFactory>()
                 .TryAdd<IUpdateSqlGenerator, OpenEdgeUpdateSqlGenerator>()
+                .TryAdd<IModificationCommandFactory, OpenEdgeModificationCommandFactory>()
                 .TryAdd<IModificationCommandBatchFactory, OpenEdgeModificationCommandBatchFactory>()
                 .TryAdd<IRelationalConnection>(p => p.GetRequiredService<IOpenEdgeRelationalConnection>())
                 .TryAdd<IRelationalDatabaseCreator, OpenEdgeDatabaseCreator>()

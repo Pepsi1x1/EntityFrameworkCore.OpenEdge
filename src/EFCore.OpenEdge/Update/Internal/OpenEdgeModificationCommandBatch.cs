@@ -1,8 +1,11 @@
 #nullable enable
 
+using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
@@ -15,6 +18,8 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
     public class OpenEdgeModificationCommandBatch : SingularModificationCommandBatch
     {
         private IRelationalCommand? _readback;
+        private IRelationalCommand? _jsonRead;
+        private IColumnModification[] _patches = [];
 
         /// <inheritdoc />
         public OpenEdgeModificationCommandBatch(ModificationCommandBatchFactoryDependencies dependencies)
@@ -59,7 +64,75 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
 
             if (base.ResultSetMappings[0] == ResultSetMapping.LastInResultSet)
             {
-                this._readback = this.CreateReadback(modificationCommand);
+                this._readback = this.CreateKeyLookup(modificationCommand,
+                    modificationCommand.ColumnModifications.Where(column => column.IsRead), forUpdate: false);
+            }
+
+            this._patches = modificationCommand.ColumnModifications
+                .Where(column => column.IsWrite && column.JsonPath is { IsRoot: false }).ToArray();
+            if (this._patches.Length != 0)
+            {
+                this._jsonRead = this.CreateKeyLookup(modificationCommand, this._patches, forUpdate: true);
+            }
+        }
+
+        /// <inheritdoc />
+        public override void Execute(IRelationalConnection connection)
+        {
+            if (this._jsonRead != null)
+            {
+                RelationalCommandParameterObject parameters = this.GetJsonReadParameters(connection);
+                using RelationalDataReader reader = this._jsonRead.ExecuteReader(parameters);
+                this.ApplyJsonPatches(reader, reader.Read());
+            }
+
+            base.Execute(connection);
+        }
+
+        /// <inheritdoc />
+        public override async Task ExecuteAsync(IRelationalConnection connection, CancellationToken cancellationToken = default)
+        {
+            if (this._jsonRead != null)
+            {
+                RelationalCommandParameterObject parameters = this.GetJsonReadParameters(connection);
+                await using RelationalDataReader reader = await this._jsonRead.ExecuteReaderAsync(parameters, cancellationToken)
+                    .ConfigureAwait(false);
+                bool found = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                this.ApplyJsonPatches(reader, found);
+            }
+
+            await base.ExecuteAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+
+        private RelationalCommandParameterObject GetJsonReadParameters(IRelationalConnection connection)
+        {
+            if (connection.CurrentTransaction == null)
+            {
+                throw new InvalidOperationException("A transaction is required to update a path in an OpenEdge JSON document.");
+            }
+
+            return this.GetReadbackParameters(connection);
+        }
+
+        private void ApplyJsonPatches(RelationalDataReader reader, bool found)
+        {
+            if (!found)
+            {
+                throw new DbUpdateConcurrencyException(
+                    "The row containing the JSON document no longer exists.", base.ModificationCommands[0].Entries);
+            }
+
+            for (int index = 0; index < this._patches.Length; index++)
+            {
+                IColumnModification patch = this._patches[index];
+                if (reader.DbDataReader.IsDBNull(index) || !patch.UseCurrentValueParameter)
+                {
+                    throw new InvalidOperationException($"Cannot apply a partial JSON update to '{patch.ColumnName}'.");
+                }
+
+                string document = reader.DbDataReader.GetString(index);
+                base.ParameterValues[patch.ParameterName] = OpenEdgeJsonPatch.Apply(
+                    document, patch.JsonPath!, (string?)patch.Value);
             }
         }
 
@@ -127,12 +200,12 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
             base.ParameterValues[name] = value;
         }
 
-        private IRelationalCommand CreateReadback(IReadOnlyModificationCommand command)
+        private IRelationalCommand CreateKeyLookup(
+            IReadOnlyModificationCommand command, IEnumerable<IColumnModification> selected, bool forUpdate)
         {
             ISqlGenerationHelper helper = base.Dependencies.SqlGenerationHelper;
             IRelationalCommandBuilder builder = base.Dependencies.CommandBuilderFactory.Create();
-            string[] columns = command.ColumnModifications
-                .Where(column => column.IsRead)
+            string[] columns = selected
                 .Select(column => helper.DelimitIdentifier(column.ColumnName))
                 .ToArray();
             string table = helper.DelimitIdentifier(command.TableName, command.Schema);
@@ -157,6 +230,16 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
                 string parameterName = helper.GenerateParameterName(name);
                 builder.Append("?");
                 builder.AddParameter(name, parameterName, key.TypeMapping!, key.IsNullable);
+            }
+
+            if (separator.Length == 0)
+            {
+                throw new InvalidOperationException($"OpenEdge cannot locate a row of '{command.TableName}' without a key.");
+            }
+
+            if (forUpdate)
+            {
+                builder.Append(" FOR UPDATE");
             }
 
             return builder.Build();

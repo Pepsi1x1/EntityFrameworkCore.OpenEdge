@@ -61,7 +61,10 @@ namespace EntityFrameworkCore.OpenEdge.Update
             IReadOnlyList<IColumnModification> writes = GetWrites(command);
             IReadOnlyList<IColumnModification> conditions = GetConditions(command);
             base.AppendUpdateCommand(commandStringBuilder, command.TableName, command.Schema, writes, [], conditions);
-            return GetReadbackMapping(command, out requiresTransaction);
+            ResultSetMapping mapping = GetReadbackMapping(command, out requiresTransaction);
+            // Keep the row locked from the initial JSON read until the UPDATE completes.
+            requiresTransaction |= writes.Any(column => column.JsonPath is { IsRoot: false });
+            return mapping;
         }
 
         /// <inheritdoc />
