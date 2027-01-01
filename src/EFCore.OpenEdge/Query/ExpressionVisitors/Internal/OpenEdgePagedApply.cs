@@ -2,15 +2,18 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Query.Sql.Internal;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 {
-    /// <summary>Pages a correlated collection before joining the collections included beneath it.</summary>
+    /// <summary>Partitions paged, grouped and distinct collections by the equality keys of their parent.</summary>
     internal static class OpenEdgePagedApply
     {
         private const string PAGE_ALIAS = "oe_page";
@@ -19,20 +22,65 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         internal static SelectExpression Rewrite(
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
-            if (select.Tables is not [TableExpressionBase parent, OuterApplyExpression { Table: SelectExpression include }]
-                || parent is not (TableExpression or SelectExpression) || parent.Alias is not string parentAlias
+            SelectExpression independent = RewriteIndependentSources(select, sql);
+            SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
+            if (select.Tables is not [SelectExpression owner, CrossApplyExpression, ..]
+                || rewritten.Tables[1] is not (InnerJoinExpression or CrossJoinExpression)
+                || !IsOrderedParentPage(owner))
+            {
+                return rewritten;
+            }
+
+            // OpenEdge can apply an inner join before a derived FETCH. This gives
+            // split queries children of parents beyond the requested page. Rank the
+            // parent independently, using exactly the root query's deterministic order.
+            SelectExpression? restricted = CreateWindow(owner, owner.Predicate, [], null, sql, mappings);
+            if (restricted == null)
+            {
+                return select;
+            }
+
+            TableExpressionBase[] tables = [.. rewritten.Tables];
+            tables[0] = restricted;
+            return rewritten.Update(tables, rewritten.Predicate, rewritten.GroupBy, rewritten.Having,
+                rewritten.Projection, rewritten.Orderings, rewritten.Offset, rewritten.Limit);
+        }
+
+        private static bool IsOrderedParentPage(SelectExpression parent)
+        {
+            if (parent.Tables is not [TableExpression { Table: ITable { PrimaryKey: { } key } } table]
+                || parent.IsDistinct || parent.GroupBy.Count != 0 || parent.Projection.Count == 0
+                || parent is { Offset: null, Limit: null }
+                || parent.Offset is not (null or SqlConstantExpression { Value: int and >= 0 })
+                || parent.Limit is not (null or SqlConstantExpression { Value: int and >= 0 })
+                || !IsLocal(parent, parent, parent.Predicate, parent: null))
+            {
+                return false;
+            }
+
+            // Do not introduce tie-breakers that were absent from the root query.
+            return key.Columns.All(keyColumn => parent.Orderings.Any(order => order.Expression is ColumnExpression column
+                && column.TableAlias == table.Alias && column.Name == keyColumn.Name));
+        }
+
+        private static SelectExpression RewriteChildPage(
+            SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        {
+            if (select.Tables is not [TableExpressionBase parent, JoinExpressionBase apply, ..]
+                || apply is not (OuterApplyExpression or CrossApplyExpression) || apply.Table is not SelectExpression include
+                || parent is not (TableExpression or SelectExpression or SetOperationBase) || parent.Alias is not string parentAlias
                 || include.Alias == null || string.Equals(include.Alias, parentAlias, StringComparison.OrdinalIgnoreCase))
             {
                 return select;
             }
 
             // A second navigation can expand the page with a reference or a collection.
-            // Otherwise the APPLY operand is itself the ordered page.
+            // A grouped or distinct collection can instead be partitioned directly.
+            bool grouped = IsGroupedCollection(include);
             SelectExpression page = include;
-            if (include is { Offset: null, Limit: null })
+            if (!grouped && include is { Offset: null, Limit: null })
             {
-                if (include.Orderings.Count != 0
-                    || include.Tables is not [SelectExpression nested, InnerJoinExpression or LeftJoinExpression, ..])
+                if (include.Orderings.Count != 0 || include.Tables is not [SelectExpression nested, ..])
                 {
                     return select;
                 }
@@ -40,9 +88,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 page = nested;
             }
 
-            if (page.Alias == null || page.Predicate == null || page.Orderings.Count == 0
+            if (page.Alias == null || page.Predicate == null
                 || page.Tables is not [TableExpression, ..]
-                || page is { Offset: null, Limit: null }
+                || !grouped && (page.IsDistinct || page is { Offset: null, Limit: null })
                 || page.Offset is not (null or SqlConstantExpression { Value: int and >= 0 })
                 || page.Limit is not (null or SqlConstantExpression { Value: int and >= 0 }))
             {
@@ -56,17 +104,28 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return select;
             }
 
+            bool direct = ReferenceEquals(page, include);
             SqlExpression? join = null;
             List<SqlExpression> partitions = new List<SqlExpression>();
             foreach ((ColumnExpression outer, ColumnExpression inner) in keys)
             {
-                if (parent is SelectExpression derived && !ProjectsKey(derived, outer.Name))
+                if (parent is SelectExpression derived && !ProjectsKey(derived, outer.Name)
+                    || parent is SetOperationBase set && !ProjectsKey(set.Source1, outer.Name))
                 {
                     return select;
                 }
 
                 ColumnExpression? includeKey = ProjectedColumn(page, inner);
-                if (includeKey != null && !ReferenceEquals(page, include))
+                if (includeKey == null && direct && HasSource(page, inner.TableAlias))
+                {
+                    // EF can project just the child identifier when a subsequent join
+                    // materializes the collection. Make the correlation key available
+                    // to the ON clause without changing the outer result shape.
+                    page = AppendKey(page, inner);
+                    includeKey = ProjectedColumn(page, inner);
+                }
+
+                if (includeKey != null && !direct)
                 {
                     includeKey = ProjectedColumn(include, includeKey);
                 }
@@ -81,7 +140,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 partitions.Add(inner);
             }
 
-            SelectExpression? window = CreateWindow(page, filter, partitions, sql, mappings);
+            SelectExpression? window = grouped
+                ? GroupByParent(page, filter, partitions)
+                : CreateWindow(page, filter, partitions, parentAlias, sql, mappings);
             if (window == null || join == null)
             {
                 return select;
@@ -90,16 +151,109 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             // The page must be selected at the original depth. Ranking after the
             // collection join would count repeated children and drop related rows.
             SelectExpression joined = window;
-            if (!ReferenceEquals(page, include))
+            if (!direct)
             {
                 TableExpressionBase[] tables = [.. include.Tables];
                 tables[0] = window;
                 joined = include.Update(tables, include.Predicate, [], null, include.Projection, [], null, null);
             }
 
-            LeftJoinExpression left = new LeftJoinExpression(joined, join);
-            return select.Update([parent, left], select.Predicate, select.GroupBy, select.Having,
+            // Split queries request only actual children (CROSS APPLY). The single-query
+            // form must preserve a parent even when no child survives (OUTER APPLY).
+            TableExpressionBase[] result = [.. select.Tables];
+            result[1] = apply is CrossApplyExpression
+                ? new InnerJoinExpression(joined, join)
+                : new LeftJoinExpression(joined, join);
+            return select.Update(result, select.Predicate, select.GroupBy, select.Having,
                 select.Projection, select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static SelectExpression RewriteIndependentSources(SelectExpression select, ISqlExpressionFactory sql)
+        {
+            // EF can keep APPLY after pruning the last outer reference. Preserve the
+            // operand and alias in the same position: later joins can still depend on it.
+            TableExpressionBase[]? tables = null;
+            for (int i = 1; i < select.Tables.Count; i++)
+            {
+                if (select.Tables[i] is not JoinExpressionBase apply
+                    || apply is not (CrossApplyExpression or OuterApplyExpression)
+                    || !IsIndependent(apply.Table))
+                {
+                    continue;
+                }
+
+                tables ??= [.. select.Tables];
+                if (apply is CrossApplyExpression)
+                {
+                    tables[i] = new CrossJoinExpression(apply.Table);
+                }
+                else
+                {
+                    SqlExpression one = sql.Constant(1);
+                    SqlExpression always = sql.Equal(one, one);
+                    tables[i] = new LeftJoinExpression(apply.Table, always);
+                }
+            }
+
+            return tables == null
+                ? select
+                : select.Update(tables, select.Predicate, select.GroupBy, select.Having,
+                    select.Projection, select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static bool IsIndependent(TableExpressionBase table)
+            => table is TableExpression
+                || table is SelectExpression
+                {
+                    Alias: not null, Tables: [TableExpression, ..],
+                    Orderings.Count: 0, Offset: null, Limit: null
+                } child && IsLocal(child, child, child.Predicate, parent: null);
+
+        private static bool IsGroupedCollection(SelectExpression select)
+            => select is { Tables: [TableExpression], Offset: null, Limit: null, Orderings.Count: 0, Having: null }
+                && (select.IsDistinct || select.GroupBy.Count > 0);
+
+        private static SelectExpression GroupByParent(
+            SelectExpression source, SqlExpression? filter, List<SqlExpression> partitions)
+        {
+            // The added keys are constant for each original invocation of the child
+            // query. DISTINCT already sees them in the projection. Explicit groups
+            // also need them in GROUP BY so equal values from different parents
+            // cannot collapse into the same group.
+            List<SqlExpression> groups = [.. source.GroupBy];
+            if (groups.Count > 0)
+            {
+                foreach (SqlExpression key in partitions)
+                {
+                    if (!groups.Contains(key))
+                    {
+                        groups.Add(key);
+                    }
+                }
+            }
+
+            return source.Update(source.Tables, filter, groups, null, source.Projection, [], null, null);
+        }
+
+        private static bool HasSource(SelectExpression select, string alias)
+            => select.Tables.Any(source => source is JoinExpressionBase join
+                ? join.Table.Alias == alias
+                : source.Alias == alias);
+
+        private static SelectExpression AppendKey(SelectExpression page, ColumnExpression column)
+        {
+            int suffix = 0;
+            string name;
+            do
+            {
+                name = "oe_key" + suffix.ToString(CultureInfo.InvariantCulture);
+                suffix++;
+            }
+            while (page.Projection.Any(item => string.Equals(item.Alias, name, StringComparison.OrdinalIgnoreCase)));
+
+            ProjectionExpression key = new ProjectionExpression(column, name);
+            return page.Update(page.Tables, page.Predicate, page.GroupBy, page.Having, [.. page.Projection, key],
+                page.Orderings, page.Offset, page.Limit);
         }
 
         private static bool ProjectsKey(SelectExpression parent, string name)
@@ -162,10 +316,21 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         }
 
         private static SelectExpression? CreateWindow(SelectExpression page, SqlExpression? filter,
-            List<SqlExpression> partitions, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+            List<SqlExpression> partitions, string? parent, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
+            // Parent columns are constant within each page. For an otherwise unordered
+            // page the rank builder uses the complete primary keys to break every tie.
+            List<OrderingExpression> orderings = page.Orderings
+                .Where(order => order.Expression is not ColumnExpression column || column.TableAlias != parent)
+                .ToList();
+            if (orderings.Count == 0)
+            {
+                SqlExpression constant = sql.Fragment("(SELECT 1)");
+                orderings.Add(new OrderingExpression(constant, ascending: true));
+            }
+
             RelationalTypeMapping number = mappings.GetMapping(typeof(long));
-            RowNumberExpression row = new RowNumberExpression(partitions, page.Orderings, number);
+            RowNumberExpression row = new RowNumberExpression(partitions, orderings, number);
             ProjectionExpression position = new ProjectionExpression(row, POSITION);
             SelectExpression ranked = page.Update(page.Tables, filter, [], null, [.. page.Projection, position], [], null, null);
             RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
@@ -207,9 +372,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             return page.Update([numbered], bounds, [], null, projections, [], null, null);
         }
 
-        private static bool IsLocal(SelectExpression select, SelectExpression page, SqlExpression? filter, string parent)
+        private static bool IsLocal(SelectExpression select, SelectExpression page, SqlExpression? filter, string? parent)
         {
-            if (select.IsDistinct || select.GroupBy.Count != 0 || select.Having != null)
+            bool grouped = ReferenceEquals(select, page) && IsGroupedCollection(select);
+            if (select.Having != null || select.GroupBy.Count != 0 && !grouped)
             {
                 return false;
             }
@@ -230,11 +396,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 }
             }
 
+            if (select.GroupBy.Any(group => group is not ColumnExpression column || !aliases.Contains(column.TableAlias)))
+            {
+                return false;
+            }
+
             HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { POSITION };
             foreach (ProjectionExpression projection in select.Projection)
             {
-                if (!IsLocalColumn(projection.Expression, aliases)
-                    || projection.Alias.Length == 0 || !names.Add(projection.Alias))
+                // A scalar aggregate without GROUP BY returns one row even for empty
+                // input, so a join cannot preserve its empty-set behavior.
+                bool count = select.GroupBy.Count > 0 && projection.Expression is SqlFunctionExpression
+                {
+                    IsBuiltIn: true, Instance: null, Name: "COUNT", Arguments: [SqlFragmentExpression { Sql: "*" }]
+                };
+                if (projection.Alias.Length == 0 || !names.Add(projection.Alias)
+                    || !count && !IsLocalColumn(projection.Expression, aliases))
                 {
                     return false;
                 }
@@ -242,6 +419,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             foreach (OrderingExpression ordering in select.Orderings)
             {
+                if (ReferenceEquals(select, page) && ordering.Expression is ColumnExpression column && column.TableAlias == parent)
+                {
+                    continue;
+                }
+
                 if (!IsLocalColumn(ordering.Expression, aliases))
                 {
                     return false;
@@ -275,6 +457,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 null or SqlConstantExpression or SqlParameterExpression => true,
                 ColumnExpression column => aliases.Contains(column.TableAlias),
+                CaseExpression guarded => IsLocalColumn(guarded, aliases),
                 SqlBinaryExpression binary => IsLocal(binary.Left, aliases) && IsLocal(binary.Right, aliases),
                 SqlUnaryExpression unary => IsLocal(unary.Operand, aliases),
                 _ => false
