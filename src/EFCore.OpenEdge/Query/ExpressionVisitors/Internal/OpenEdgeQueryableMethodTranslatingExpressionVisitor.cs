@@ -28,6 +28,20 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
         => new OpenEdgeQueryableMethodTranslatingExpressionVisitor(this);
 
+    protected override bool IsNaturallyOrdered(SelectExpression selectExpression)
+    {
+        // The ordinal added by EF carries the original array order. Any other
+        // ordering, including the reverse order, is meaningful to the caller.
+        return base.IsNaturallyOrdered(selectExpression)
+            || selectExpression is
+            {
+                Tables: [FromSqlExpression positions],
+                Orderings: [{ IsAscending: true, Expression: ColumnExpression column }]
+            }
+            && positions.FindAnnotation(OpenEdgeJsonOrdinals.POSITION)?.Value is string ordinal
+            && column.TableAlias == positions.Alias && column.Name == ordinal && column.Type == typeof(int);
+    }
+
     protected override ShapedQueryExpression? TransformJsonQueryToTable(JsonQueryExpression jsonQueryExpression)
     {
         if (!jsonQueryExpression.IsCollection || !OpenEdgeJsonScalar.IsBounded(jsonQueryExpression.JsonColumn))

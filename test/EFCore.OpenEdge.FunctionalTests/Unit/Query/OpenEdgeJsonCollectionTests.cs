@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
@@ -108,10 +109,40 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.DoesNotContain("SYSCALCTABLE", sql);
     }
 
+    /// <summary>Distinct can discard EF's automatic ordinal after filtering and projecting array elements.</summary>
+    [Fact]
+    public void DistinctRecognizesTheOriginalArrayOrder()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>()
+            .Where(record => record.Readings.Where(value => value.Amount > 0)
+                .Select(value => value.Amount).Distinct().Count() > 1)
+            .ToQueryString();
+
+        Assert.Contains("SELECT DISTINCT", sql);
+        Assert.Contains("'/Amount'", sql);
+        Assert.DoesNotContain("ORDER BY", sql);
+    }
+
+    /// <summary>A user-defined sort still triggers EF's warning when Distinct removes that ordering.</summary>
+    [Fact]
+    public void DistinctStillWarnsForAnExplicitOrdering()
+    {
+        using JsonContext context = CreateContext();
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => context.Set<Record>()
+            .Where(record => record.Readings.OrderBy(value => value.Amount)
+                .Select(value => value.Amount).Distinct().Count() > 1)
+            .ToQueryString());
+
+        Assert.Contains(nameof(CoreEventId.DistinctAfterOrderByWithoutRowLimitingOperatorWarning), error.Message);
+    }
+
     private static JsonContext CreateContext()
     {
         DbContextOptions<JsonContext> options = new DbContextOptionsBuilder<JsonContext>()
-            .UseOpenEdge("DSN=Offline").Options;
+            .UseOpenEdge("DSN=Offline")
+            .ConfigureWarnings(warnings => warnings.Throw(CoreEventId.DistinctAfterOrderByWithoutRowLimitingOperatorWarning))
+            .Options;
         return new JsonContext(options);
     }
 
