@@ -342,6 +342,10 @@ internal static class OpenEdgeCorrelatedApply
         {
             ColumnExpression column => aliases.Contains(column.TableAlias),
             SqlConstantExpression or SqlParameterExpression => true,
+            InExpression { Values: { } values } membership
+                => IsLocal(membership.Item, aliases, joinPredicate)
+                    && values.All(value => IsLocal(value, aliases, joinPredicate)),
+            InExpression { ValuesParameter: not null } membership => IsLocal(membership.Item, aliases, joinPredicate),
             SqlUnaryExpression unary => IsLocal(unary.Operand, aliases, joinPredicate),
             SqlBinaryExpression binary => IsLocal(binary.Left, aliases, joinPredicate)
                 && IsLocal(binary.Right, aliases, joinPredicate),

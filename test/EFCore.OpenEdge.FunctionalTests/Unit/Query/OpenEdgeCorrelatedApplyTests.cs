@@ -27,6 +27,26 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Contains("\"Id\" > 5", sql);
     }
 
+    /// <summary>A collection filter over a value list must not discard parents with no matching orders.</summary>
+    [Fact]
+    public void KeepsLocalListFilterInsideTheOptionalCollection()
+    {
+        using ECommerceTestContext context = CreateContext();
+        int[] ids = [2, 5, 8];
+        string sql = context.Orders.Select(order => order.CustomerId).Distinct().Select(customer => new
+        {
+            Customer = customer,
+            Orders = context.Orders.Where(order => order.CustomerId == customer && ids.Contains(order.Id))
+                .Select(order => new { Parent = customer, Child = order.Id }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("SELECT DISTINCT", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Matches(@"(?s)WHERE ""\w+""\.""Id"" IN \(.+?\).*?\) AS ""\w+"" ON ", sql);
+        Assert.Matches(@"""Parent"" IS NOT NULL THEN ""\w+""\.""CustomerId""", sql);
+    }
+
     /// <summary>Identical statuses on unrelated customers must not contribute to the same total.</summary>
     [Fact]
     public void PartitionsGroupedCollectionByTheJoinedCustomer()
