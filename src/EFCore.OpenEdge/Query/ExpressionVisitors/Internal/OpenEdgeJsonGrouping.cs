@@ -145,6 +145,66 @@ internal static class OpenEdgeJsonGrouping
         return select.Update(source.Tables, representative, [], null, output, orderings, null, null);
     }
 
+    internal static SelectExpression DistinctValuePage(SelectExpression select, SelectExpression distinct, SelectExpression page,
+        ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+    {
+        // The value alone defines the group. A primary key must not be added
+        // to DISTINCT, since different documents can contain the same value.
+        if (distinct is not { Alias: { } alias, Projection: [ProjectionExpression field] }
+            || field.Expression is not ColumnExpression column || column.TableAlias != page.Alias
+            || page is not
+            {
+                Tables: [TableExpression { Table: ITable { PrimaryKey.Columns: [IColumn identity] } } table],
+                Projection: [ProjectionExpression { Expression: { } key } value],
+                Offset: null, Limit: SqlConstantExpression { Value: int take } limit,
+                Orderings: [OrderingExpression { Expression: ColumnExpression id } order]
+            }
+            || id.IsNullable || id.TableAlias != table.Alias || id.Name != identity.Name
+            || column.Name != value.Alias || key.Type != typeof(string) || column.Type != key.Type
+            || !IsJsonKey(key, table) || !CanRepeat(page.Predicate, table.Alias))
+        {
+            return select;
+        }
+
+        ColumnExpression projected = new ColumnExpression(field.Alias, alias, column.Type, column.TypeMapping, column.IsNullable);
+        GroupReference replace = new GroupReference(projected, key, table.Alias);
+        ProjectionExpression[] output = [.. select.Projection];
+        for (int i = 0; i < output.Length; i++)
+        {
+            if (!OpenEdgeAggregateScope.IsLocal(output[i].Expression, alias))
+            {
+                return select;
+            }
+
+            output[i] = replace.VisitAndConvert(output[i], nameof(DistinctValuePage));
+        }
+
+        if (!replace.Valid || !replace.Replaced)
+        {
+            return select;
+        }
+
+        // Every predecessor of a row in an unskipped prefix is in the same
+        // prefix. Count all predecessors for Take, then reject the row only
+        // if an earlier value matches, including the pair of NULL values.
+        TableExpression member = CreateMember(table, table.Alias);
+        MemberAlias rebind = new MemberAlias(table, member);
+        SelectExpression candidates = (SelectExpression)page.Clone(null, rebind);
+        ColumnExpression previous = KeyColumn(identity, member);
+        SqlExpression earlier = order.IsAscending ? sql.LessThan(previous, id) : sql.GreaterThan(previous, id);
+        SqlExpression prior = candidates.Predicate == null ? earlier : sql.AndAlso(candidates.Predicate, earlier);
+        RelationalTypeMapping number = mappings.GetMapping(typeof(long));
+        SqlExpression count = sql.Function("COUNT", [sql.Fragment("*")], false, [false], typeof(long), number);
+        SqlExpression rank = CountRows(candidates, prior, count);
+        SqlExpression within = sql.LessThan(rank, sql.Constant((long)take, limit.IsSensitive, number));
+        SqlExpression match = GroupMatch(candidates, candidates.Projection[0].Expression, key, sql);
+        SelectExpression duplicate = candidates.Update(candidates.Tables, sql.AndAlso(earlier, match), [], null, [], [], null, null);
+        SqlExpression first = sql.Not(new ExistsExpression(duplicate, mappings.GetMapping(typeof(bool))));
+        SqlExpression filter = sql.AndAlso(within, first);
+        filter = page.Predicate == null ? filter : sql.AndAlso(page.Predicate, filter);
+        return select.Update(page.Tables, filter, [], null, output, [], null, null);
+    }
+
     private static SelectExpression FirstByPrimaryKey(
         SelectExpression select, SelectExpression groups, SelectExpression page, SqlExpression join, ISqlExpressionFactory sql)
     {
