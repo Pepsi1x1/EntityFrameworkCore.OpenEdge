@@ -146,6 +146,14 @@ For an update or delete mapped with `HasRowsAffectedReturnValue()`, declare an *
 
 OpenEdge binds procedure parameters by position. The provider maps this return value to the final output parameter when it builds the model. Explicit `HasRowsAffectedParameter()` and `HasRowsAffectedResultColumn()` mappings keep their declared positions.
 
+### Computed integer columns
+
+On a new table, `HasComputedColumnSql("\"Quantity\" * \"Price\"", stored: true)` creates a stored integer column. The provider installs a pair of SQL triggers to recalculate it before each insert or update. The same calculation runs for direct SQL writes. This requires a Java-enabled OpenEdge SQL broker with permission to create triggers.
+
+Expressions can add, subtract or multiply two operands. Each operand must be a required, non-computed integer column or a signed 32-bit integer literal. The calculation uses checked arithmetic. A constant integer column uses a default and check constraint and does not require Java.
+
+OpenEdge passes column positions to these triggers. Recreate them when a migration changes column order, types or expressions. Adding computed expressions to existing tables and virtual computed columns require a separate migration strategy. Writes through the ABL runtime do not go through SQL triggers.
+
 ### Creating and evolving a schema
 
 Start the physical database and its SQL broker with the OpenEdge administration tools. Grant the application access to the appropriate owner and catalog objects. Use one of the following approaches.

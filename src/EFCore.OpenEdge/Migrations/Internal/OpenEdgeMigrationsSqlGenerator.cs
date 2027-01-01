@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -17,6 +18,91 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
         : MigrationsSqlGenerator(dependencies)
     {
         private ISqlGenerationHelper Sql => base.Dependencies.SqlGenerationHelper;
+
+        /// <inheritdoc />
+        protected override void Generate(CreateTableOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            StringBuilder body = new StringBuilder();
+            CreateTableOperation table = operation;
+            for (int index = 0; index < operation.Columns.Count; index++)
+            {
+                AddColumnOperation column = operation.Columns[index];
+                string statement = OpenEdgeIntegerComputation.Compile(operation, column, index + 1);
+                if (statement.Length == 0)
+                {
+                    continue;
+                }
+
+                if (!terminate)
+                {
+                    throw new NotSupportedException("Computed columns require a complete CREATE TABLE statement before their triggers.");
+                }
+
+                if (ReferenceEquals(table, operation))
+                {
+                    table = CopyTable(operation);
+                }
+
+                // OpenEdge checks NOT NULL before BEFORE INSERT runs. Supply a valid
+                // initial value that both triggers replace, including for direct SQL.
+                table.Columns[index] = new AddColumnOperation
+                {
+                    Name = column.Name,
+                    Table = column.Table,
+                    Schema = column.Schema,
+                    ColumnType = column.ColumnType,
+                    ClrType = column.ClrType,
+                    IsNullable = column.IsNullable,
+                    Comment = column.Comment,
+                    DefaultValue = 0
+                };
+                body.AppendLine(statement);
+            }
+
+            base.Generate(table, model, builder, terminate);
+            if (body.Length != 0)
+            {
+                this.CreateComputedTriggers(table, body.ToString(), builder);
+            }
+        }
+
+        private static CreateTableOperation CopyTable(CreateTableOperation source)
+        {
+            // Migration operations are reusable when generating scripts and executing migrations.
+            CreateTableOperation table = new CreateTableOperation
+            {
+                Schema = source.Schema,
+                Name = source.Name,
+                Comment = source.Comment,
+                PrimaryKey = source.PrimaryKey
+            };
+            table.AddAnnotations(source.GetAnnotations());
+            table.Columns.AddRange(source.Columns);
+            table.CheckConstraints.AddRange(source.CheckConstraints);
+            table.ForeignKeys.AddRange(source.ForeignKeys);
+            table.UniqueConstraints.AddRange(source.UniqueConstraints);
+            return table;
+        }
+
+        private void CreateComputedTriggers(CreateTableOperation table, string body, MigrationCommandListBuilder builder)
+        {
+            // Trigger names become Java class names. Keep them valid, stable and within
+            // the 32-character identifier limit regardless of the SQL table name.
+            string name = this.Sql.DelimitIdentifier(table.Name, table.Schema);
+            byte[] bytes = Encoding.UTF8.GetBytes(name);
+            byte[] digest = SHA256.HashData(bytes);
+            string suffix = Convert.ToHexString(digest, 0, 10);
+            foreach (string action in new[] { "INSERT", "UPDATE" })
+            {
+                string trigger = this.Sql.DelimitIdentifier($"EF_C_{action[0]}_{suffix}", table.Schema);
+                builder.AppendLine($"CREATE TRIGGER {trigger} BEFORE {action} ON {name}")
+                    .AppendLine("REFERENCING NEWROW FOR EACH ROW")
+                    .AppendLine("BEGIN")
+                    .Append(body)
+                    .Append("END");
+                base.EndStatement(builder);
+            }
+        }
 
         protected override void Generate(EnsureSchemaOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
