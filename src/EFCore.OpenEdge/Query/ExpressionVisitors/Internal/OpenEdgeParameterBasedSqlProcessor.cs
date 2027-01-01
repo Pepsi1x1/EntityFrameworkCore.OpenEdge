@@ -302,7 +302,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
                 SqlExpression? offset = this.InlinePageValue(select.Offset);
                 SqlExpression? limit = this.InlinePageValue(select.Limit);
-                SqlExpression? predicate = select.Predicate == null ? null : this.AsPredicate(select.Predicate);
+                SqlExpression? predicate = select.Predicate == null ? null : this.AsFilter(select.Predicate);
                 SqlExpression? having = select.Having == null ? null : this.AsPredicate(select.Having);
 
                 if (offset is { } index && limit is SqlConstantExpression { Value: 1 }
@@ -501,6 +501,31 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 }
 
                 return sql.Case([new CaseWhenClause(value, whenTrue)], whenFalse);
+            }
+
+            private SqlExpression AsFilter(SqlExpression expression)
+            {
+                // In a WHERE clause both false and unknown discard the row.
+                // Conjoin the guard with the true arm to avoid evaluating a
+                // correlated scalar query twice inside nested Boolean CASEs.
+                if (expression is CaseExpression
+                    {
+                        Operand: null, ElseResult: SqlConstantExpression { Value: false },
+                        WhenClauses: [{ Test: { } guard, Result: CaseExpression
+                        {
+                            Operand: null, ElseResult: null,
+                            WhenClauses:
+                            [
+                                { Test: { } predicate, Result: SqlConstantExpression { Value: true } },
+                                { Result: SqlConstantExpression { Value: false } }
+                            ]
+                        } }]
+                    })
+                {
+                    return sql.AndAlso(guard, predicate);
+                }
+
+                return this.AsPredicate(expression);
             }
 
             private SqlExpression AsPredicate(SqlExpression expression)

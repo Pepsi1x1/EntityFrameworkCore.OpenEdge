@@ -58,6 +58,37 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.Matches(@"ELSE CASE\s+WHEN [^\r\n]* = 1 THEN 1", sql);
         }
 
+        /// <summary>A guarded scalar lookup should occur once in a search condition.</summary>
+        [Fact]
+        public void EvaluatesGuardedScalarOnceInAFilter()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.Where(customer => customer.IsActive
+                    ? context.Orders.Where(order => order.Id == customer.Id)
+                        .OrderBy(order => order.Id).Select(order => order.Status).FirstOrDefault() == "Pending"
+                    : false)
+                .Select(customer => customer.Id).ToQueryString();
+
+            Assert.DoesNotContain("WHERE CASE", sql);
+            Assert.Contains("\"IsActive\" = 1 AND", sql);
+            Assert.Equal(1, sql.Split("FETCH FIRST 1 ROWS ONLY").Length - 1);
+        }
+
+        /// <summary>A true fallback cannot be replaced by a conjunction.</summary>
+        [Fact]
+        public void PreservesTrueFallbackInAFilter()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.Where(customer => customer.IsActive
+                    ? context.Orders.Where(order => order.Id == customer.Id)
+                        .OrderBy(order => order.Id).Select(order => order.Status).FirstOrDefault() == "Pending"
+                    : true)
+                .Select(customer => customer.Id).ToQueryString();
+
+            Assert.Contains("WHERE CASE", sql);
+            Assert.Contains("ELSE 1", sql);
+        }
+
         private static ECommerceTestContext CreateContext()
         {
             DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
