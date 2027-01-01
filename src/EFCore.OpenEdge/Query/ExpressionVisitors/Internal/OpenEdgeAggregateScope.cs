@@ -16,7 +16,7 @@ internal static class OpenEdgeAggregateScope
             SqlUnaryExpression unary => IsLocal(unary.Operand, alias, allowAggregates),
             SqlBinaryExpression binary => IsLocal(binary.Left, alias, allowAggregates) && IsLocal(binary.Right, alias, allowAggregates),
             SqlFunctionExpression { IsBuiltIn: true, Arguments: { } args } function
-                when function.Name == "COALESCE" || allowAggregates && function.Name is "SUM" or "COUNT" or "MIN" or "MAX" or "AVG"
+                when function.Name is "COALESCE" or "LENGTH" || allowAggregates && function.Name is "SUM" or "COUNT" or "MIN" or "MAX" or "AVG"
                 => args.All(item => IsLocal(item, alias, allowAggregates)),
             _ => false
         };

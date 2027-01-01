@@ -61,7 +61,7 @@ internal static class OpenEdgeCorrelatedApply
         collection = OpenEdgeNestedProjection.Lift(collection, parents, sql);
         collection = LiftInnerJoins(collection, locals, parents, sql);
 
-        if (collection.Predicate is not { } predicate || !AreJoinsLocal(collection, locals, parents)
+        if (!AreJoinsLocal(collection, locals, parents)
             || collection.GroupBy.Any(key => !IsLocal(key, locals)))
         {
             return select;
@@ -107,6 +107,25 @@ internal static class OpenEdgeCorrelatedApply
         }
 
         IReadOnlyList<TableExpressionBase> sources = collection.Tables;
+        if (collection.Predicate is not { } predicate)
+        {
+            if (lifted.Count != 0)
+            {
+                return select;
+            }
+
+            // After simplifying the predicate, a collection may no longer
+            // reference its parent. OUTER APPLY still needs a null row when
+            // the grouping or its input is empty.
+            TableExpressionBase[] independent = [.. select.Tables];
+            SqlExpression one = sql.ApplyDefaultTypeMapping(sql.Constant(1));
+            independent[index] = optional
+                ? new LeftJoinExpression(collection, sql.Equal(one, one))
+                : new CrossJoinExpression(collection);
+            return select.Update(independent, select.Predicate, select.GroupBy, select.Having,
+                select.Projection, select.Orderings, select.Offset, select.Limit);
+        }
+
         if (!optional && lifted.Count == 0 && IsParentFilter(predicate, parents))
         {
             // A CROSS APPLY filtered only by the parent either returns the entire
@@ -339,6 +358,8 @@ internal static class OpenEdgeCorrelatedApply
                 WhenClauses: [CaseWhenClause clause] } => IsLocal(clause.Test, aliases) && IsLocal(clause.Result, aliases),
             SqlFunctionExpression { IsBuiltIn: true, Name: "LENGTH" or "YEAR", Arguments: [SqlExpression value] }
                 => IsLocal(value, aliases, joinPredicate),
+            SqlFunctionExpression { IsBuiltIn: true, Name: "COALESCE", Arguments: { } values }
+                => values.All(value => IsLocal(value, aliases, joinPredicate)),
             _ => false
         };
 

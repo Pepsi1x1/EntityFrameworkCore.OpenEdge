@@ -49,6 +49,44 @@ public sealed class OpenEdgeGroupedCollectionTests
         Assert.Matches("\"Id\" = \"\\w+\"[.]\"oe_key0\"", sql);
     }
 
+    /// <summary>A scalar inside a grouped aggregate is evaluated against the child rows.</summary>
+    [Fact]
+    public void GroupsTheOrderLengthsBeforeJoiningTheCustomer()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Statistics = context.Orders.Where(order => order.CustomerId == customer.Id)
+                .GroupBy(order => order.CustomerId)
+                .Select(group => new { Length = group.Max(order => order.Status.Length), Sum = group.Sum(order => order.Id) })
+                .ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("MAX(LENGTH(", sql);
+        Assert.Contains("GROUP BY", sql);
+    }
+
+    /// <summary>Customers must survive an empty, independent collection of aggregated orders.</summary>
+    [Fact]
+    public void PreservesTheOuterRowForIndependentGroups()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Statistics = context.Orders.GroupBy(order => order.CustomerId)
+                .Select(group => new { Length = group.Max(order => order.Status.Length), Sum = group.Sum(order => order.Id) })
+                .ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("ON 1 = 1", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
