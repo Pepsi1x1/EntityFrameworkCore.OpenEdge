@@ -301,14 +301,26 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             for (int i = 1; i < select.Tables.Count; i++)
             {
                 if (select.Tables[i] is not JoinExpressionBase apply
-                    || apply is not (CrossApplyExpression or OuterApplyExpression)
-                    || !IsIndependent(apply.Table))
+                    || apply is not (CrossApplyExpression or OuterApplyExpression))
+                {
+                    continue;
+                }
+
+                if (i == 1 && select.Tables[0] is TableExpression parent
+                    && OpenEdgeInlineUnion.Rewrite(parent, apply.Table) is { } unique)
+                {
+                    tables ??= [.. select.Tables];
+                    tables[i] = new CrossJoinExpression(unique);
+                    continue;
+                }
+
+                if (!IsIndependent(apply.Table))
                 {
                     continue;
                 }
 
                 tables ??= [.. select.Tables];
-                if (apply is CrossApplyExpression)
+                if (apply is CrossApplyExpression || apply.Table is ValuesExpression { RowValues.Count: > 0 })
                 {
                     tables[i] = new CrossJoinExpression(apply.Table);
                 }
@@ -328,9 +340,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         private static bool IsIndependent(TableExpressionBase table)
             => table is TableExpression
+                || table is ValuesExpression { RowValues: { Count: > 0 } rows }
+                && rows.All(row => row.Values.All(IsIndependentValue))
                 || table is SelectExpression { Alias: not null, Tables: [TableExpression, ..] } child
                 && (child.Orderings.Count == 0 || child.Limit != null || child.Offset != null)
                 && IsLocal(child, child, child.Predicate, parent: null);
+
+        private static bool IsIndependentValue(SqlExpression value)
+            => value is SqlConstantExpression or SqlParameterExpression
+                || value is SqlUnaryExpression { OperatorType: ExpressionType.Convert } cast && IsIndependentValue(cast.Operand);
 
         private static bool IsGroupedCollection(SelectExpression select)
             => select is { Tables: [TableExpression], Offset: null, Limit: null, Orderings.Count: 0, Having: null }
