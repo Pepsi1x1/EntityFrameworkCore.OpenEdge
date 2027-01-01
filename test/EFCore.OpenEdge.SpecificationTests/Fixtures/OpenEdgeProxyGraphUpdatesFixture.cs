@@ -23,6 +23,6 @@ public sealed class OpenEdgeProxyGraphUpdatesFixture : Microsoft.EntityFramework
     protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
     {
         base.OnModelCreating(modelBuilder, context);
-        OpenEdgeClientCascades.Configure(modelBuilder);
+        OpenEdgeGraphDeleteActions.Configure(modelBuilder, clientCascade: false);
     }
 }

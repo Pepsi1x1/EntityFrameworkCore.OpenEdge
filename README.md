@@ -91,7 +91,23 @@ Omit `HasSequence` when the sequence is managed outside migrations. `Add` and `A
 
 To track a graph without opening a connection, use `.UseOpenEdgeSequenceOnSave("CustomerSequence", "PUB")` on its numeric primary key. EF tracks missing keys and related foreign keys with temporary values. `SaveChanges` or `SaveChangesAsync` obtains permanent values from the sequence before inserting rows. Explicit keys follow EF's configured before-save behavior.
 
-Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated non-key values are read back in the same transaction using the complete key. A server-generated key that is unknown at insert time cannot be used for that lookup.
+Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated values are read back in the same transaction using the complete key. The lookup supports key parts with constant defaults configured through `HasDefaultValue`. A server-generated key that is unknown at insert time cannot be used for that lookup.
+
+### Deleting principals with unloaded dependents
+
+OpenEdge checks foreign keys before running delete triggers. To have `SaveChanges` delete unloaded dependents, opt in on each relationship that should cascade.
+
+```csharp
+modelBuilder.Entity<Order>()
+    .HasOne<Customer>()
+    .WithMany()
+    .HasForeignKey(order => order.CustomerId)
+    .Metadata.UseOpenEdgeSaveChangesCascade(DeleteBehavior.Cascade);
+```
+
+Use `DeleteBehavior.SetNull` instead to keep the dependents when all foreign key columns are nullable. EF applies its usual client behavior to tracked entities. The provider updates the remaining rows in the same transaction, using the principal's original key and concurrency checks. Keep automatic transactions enabled or start an explicit transaction and roll it back if the save fails.
+
+The database foreign key remains restrictive. Direct SQL and `ExecuteDelete` bypass these actions. Use separate tables with acyclic delete paths and tracked table deletes. Ownership links, stored procedure deletes and paths that revisit a table name are unsupported.
 
 ### JSON mapping and tracked updates
 
@@ -167,7 +183,7 @@ Migrations can create and drop tables, indexes and sequences, rename tables and 
 ### OpenEdge considerations
 
 * OpenEdge schemas are owners. `EnsureSchema` does not provision a database user. Creating and deleting physical databases is outside the provider.
-* Required relationships default to client-side cascade delete. Load the affected dependents or delete them explicitly. Database cascades, filtered indexes and savepoints are unsupported. Roll back the transaction after a failed save.
+* Required relationships default to client-side cascade delete. Load the affected dependents, delete them explicitly or configure `UseOpenEdgeSaveChangesCascade`. Native database cascades, filtered indexes and savepoints are unsupported. Roll back the transaction after a failed save.
 * The default `decimal` mapping uses precision 18 and scale 2. Specify `HasPrecision` for other values. OpenEdge `tinyint` is signed, so it maps to `sbyte`. The default store type for `byte` is `smallint`. Review existing `tinyint` properties when upgrading.
 * `Guid` uses `varchar(36)`. `DateOnly`, `TimeOnly` and `DateTime` use `date`, `time` and `timestamp`. `DateTimeOffset` uses `timestamp with time zone`. Time of day has whole-second precision and timestamps have millisecond precision.
 * The driver requires literals for paging and captured values in the select list. These values can appear in SQL logs. Avoid projecting sensitive constants.

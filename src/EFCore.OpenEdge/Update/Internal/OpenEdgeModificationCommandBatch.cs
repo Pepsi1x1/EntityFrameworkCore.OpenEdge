@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,11 +22,27 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
         private IRelationalCommand? _readback;
         private IRelationalCommand? _jsonRead;
         private IColumnModification[] _patches = [];
+        private IReadOnlyList<IRelationalCommand> _deleteActions = [];
 
         /// <inheritdoc />
         public OpenEdgeModificationCommandBatch(ModificationCommandBatchFactoryDependencies dependencies)
             : base(dependencies)
         {
+        }
+
+        /// <inheritdoc />
+        protected override void AddCommand(IReadOnlyModificationCommand modificationCommand)
+        {
+            base.AddCommand(modificationCommand);
+            if (modificationCommand.EntityState == EntityState.Deleted)
+            {
+                this._deleteActions = OpenEdgeDeleteActions.Create(
+                    modificationCommand, base.Dependencies, base.RelationalCommandBuilder.Parameters);
+                if (this._deleteActions.Count != 0)
+                {
+                    base.SetRequiresTransaction(true);
+                }
+            }
         }
 
         /// <inheritdoc />
@@ -80,6 +97,22 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
         /// <inheritdoc />
         public override void Execute(IRelationalConnection connection)
         {
+            if (this._deleteActions.Count != 0)
+            {
+                RelationalCommandParameterObject parameters = this.GetDeleteActionParameters(connection);
+                try
+                {
+                    foreach (IRelationalCommand action in this._deleteActions)
+                    {
+                        action.ExecuteNonQuery(parameters);
+                    }
+                }
+                catch (DbException error)
+                {
+                    throw this.DeleteActionError(error);
+                }
+            }
+
             if (this._jsonRead != null)
             {
                 RelationalCommandParameterObject parameters = this.GetJsonReadParameters(connection);
@@ -93,6 +126,22 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
         /// <inheritdoc />
         public override async Task ExecuteAsync(IRelationalConnection connection, CancellationToken cancellationToken = default)
         {
+            if (this._deleteActions.Count != 0)
+            {
+                RelationalCommandParameterObject parameters = this.GetDeleteActionParameters(connection);
+                try
+                {
+                    foreach (IRelationalCommand action in this._deleteActions)
+                    {
+                        await action.ExecuteNonQueryAsync(parameters, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch (DbException error)
+                {
+                    throw this.DeleteActionError(error);
+                }
+            }
+
             if (this._jsonRead != null)
             {
                 RelationalCommandParameterObject parameters = this.GetJsonReadParameters(connection);
@@ -103,6 +152,19 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
             }
 
             await base.ExecuteAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+
+        private DbUpdateException DeleteActionError(DbException error)
+            => new DbUpdateException("OpenEdge could not apply a dependent delete action.", error, base.ModificationCommands[0].Entries);
+
+        private RelationalCommandParameterObject GetDeleteActionParameters(IRelationalConnection connection)
+        {
+            if (connection.CurrentTransaction == null)
+            {
+                throw new InvalidOperationException("A transaction is required to apply OpenEdge SaveChanges cascades.");
+            }
+
+            return this.GetReadbackParameters(connection);
         }
 
         private RelationalCommandParameterObject GetJsonReadParameters(IRelationalConnection connection)

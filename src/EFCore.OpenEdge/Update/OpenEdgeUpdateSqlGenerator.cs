@@ -82,6 +82,20 @@ namespace EntityFrameworkCore.OpenEdge.Update
             return ResultSetMapping.NoResults;
         }
 
+        internal string GetDeletePredicate(IReadOnlyModificationCommand command)
+        {
+            StringBuilder predicate = new StringBuilder();
+            string separator = string.Empty;
+            foreach (IColumnModification condition in GetConditions(command))
+            {
+                predicate.Append(separator);
+                this.AppendWhereCondition(predicate, condition, condition.UseOriginalValueParameter);
+                separator = " AND ";
+            }
+
+            return predicate.ToString();
+        }
+
         /// <inheritdoc />
         public override void AppendObtainNextSequenceValueOperation(StringBuilder commandStringBuilder, string name, string? schema)
         {
