@@ -1,3 +1,4 @@
+using System.Linq;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestModels.InheritanceModel;
 
@@ -12,8 +13,12 @@ internal static class OpenEdgeTpcInheritanceModel
         // per hierarchy so different concrete tables never assign the same key.
         string animals = modelBuilder.Model.GetDefaultSchema() + "_A";
         string drinks = modelBuilder.Model.GetDefaultSchema() + "_D";
-        modelBuilder.HasSequence<int>(animals, "PUB");
-        modelBuilder.HasSequence<int>(drinks, "PUB");
+        // EF inserts explicit keys when seeding these fixtures. Those inserts
+        // never advance the sequence used when a new child is added later.
+        int lastAnimal = InheritanceData.Instance.Animals.Max(animal => animal.Id);
+        int lastDrink = InheritanceData.Instance.Drinks.Max(drink => drink.Id);
+        modelBuilder.HasSequence<int>(animals, "PUB").StartsAt(lastAnimal + 1L);
+        modelBuilder.HasSequence<int>(drinks, "PUB").StartsAt(lastDrink + 1L);
         modelBuilder.Entity<Animal>().Property(animal => animal.Id)
             .UseOpenEdgeSequence(animals, "PUB").ValueGeneratedNever();
         modelBuilder.Entity<Drink>().Property(drink => drink.Id)
