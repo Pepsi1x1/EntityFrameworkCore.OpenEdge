@@ -283,6 +283,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeUnionPredicate.Rewrite(select, sql);
                 select = OpenEdgeUnionRank.Rewrite(select, sql, mappings);
                 select = OpenEdgeNestedAggregate.Rewrite(select, sql);
+                select = OpenEdgeDistinctAggregate.Rewrite(select, sql);
                 select = OpenEdgeGroupedKey.Rewrite(select);
                 select = OpenEdgeUnconditionalJoin.Rewrite(select, sql);
                 foreach (ProjectionExpression projection in select.Projection)
