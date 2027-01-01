@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Data.Odbc;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 
@@ -74,7 +75,8 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
                 {
                     text.Append(sql, copied, offset - copied).Append('?');
                     copied = offset + length;
-                    bindings.Add(named.Add(parameter) ? parameter : CloneInput(parameter));
+                    bool repeated = !named.Add(parameter);
+                    bindings.Add(BindNamedInput(parameter, repeated));
                 }
             }
 
@@ -116,6 +118,31 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
             {
                 command.Parameters.Add(parameter!);
             }
+        }
+
+        private static DbParameter BindNamedInput(DbParameter parameter, bool repeated)
+        {
+            // ODBC defines Size as the maximum character count for a variable Unicode
+            // input. DataDirect can reject an oversized buffer instead of applying the
+            // caller's limit. Work on a copy so the caller can reuse the original value.
+            if (parameter is not OdbcParameter
+                {
+                    Direction: ParameterDirection.Input, OdbcType: OdbcType.NVarChar,
+                    Size: > 0, Value: string value
+                } || parameter.Size >= value.Length)
+            {
+                return repeated ? CloneInput(parameter) : parameter;
+            }
+
+            int size = parameter.Size;
+            if (char.IsSurrogatePair(value, size - 1))
+            {
+                throw new ArgumentException("The input size would split a Unicode surrogate pair.", nameof(parameter));
+            }
+
+            DbParameter copy = CloneInput(parameter);
+            copy.Value = value[..size];
+            return copy;
         }
 
         private static DbParameter CloneInput(DbParameter parameter)

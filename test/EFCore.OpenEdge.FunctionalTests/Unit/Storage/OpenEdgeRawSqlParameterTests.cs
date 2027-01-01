@@ -36,6 +36,31 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.Equal(60, command.Parameters[2].Size);
         }
 
+        /// <summary>Each occurrence honors a caller-specified character limit without altering the source.</summary>
+        [Fact]
+        public void RespectsUnicodeInputSizeForEveryOccurrence()
+        {
+            using ECommerceTestContext context = CreateContext();
+            OdbcParameter city = new OdbcParameter("city", "Seattle") { Size = 3 };
+            using DbCommand command = CreateCommand(context, "SELECT @city, @city", city);
+
+            Assert.Equal("Seattle", city.Value);
+            Assert.Equal("Sea", command.Parameters[0].Value);
+            Assert.Equal("Sea", command.Parameters[1].Value);
+            Assert.NotSame(command.Parameters[0], command.Parameters[1]);
+        }
+
+        /// <summary>An explicit size must not create an invalid Unicode input.</summary>
+        [Fact]
+        public void RejectsIncompleteUnicodeInput()
+        {
+            using ECommerceTestContext context = CreateContext();
+            OdbcParameter value = new OdbcParameter("value", "a\U0001F600b") { Size = 2 };
+
+            Assert.Throws<ArgumentException>(() => CreateCommand(context, "SELECT @value", value));
+            Assert.Equal("a\U0001F600b", value.Value);
+        }
+
         /// <summary>Reserves later named arguments before consuming positional markers.</summary>
         [Fact]
         public void FromSqlOrdersMixedMarkers()

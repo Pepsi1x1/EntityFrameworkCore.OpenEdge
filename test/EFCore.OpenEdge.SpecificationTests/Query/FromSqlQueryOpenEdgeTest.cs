@@ -2,7 +2,6 @@
 // The .NET Foundation licenses this file to you under the MIT license. See ../EFCore-LICENSE.txt.
 // Raw SQL cases adapted from dotnet/efcore v11.0.1, test/EFCore.Relational.Specification.Tests/Query/FromSqlQueryTestBase.cs.
 
-using System;
 using System.Data.Common;
 using System.Data.Odbc;
 using System.Linq;
@@ -12,7 +11,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.TestModels.Northwind;
 using Microsoft.EntityFrameworkCore.TestUtilities;
-using Xunit;
+using static EFCore.OpenEdge.SpecificationTests.Query.OpenEdgeRawSqlAssertions;
 
 namespace EFCore.OpenEdge.SpecificationTests.Query;
 
@@ -27,10 +26,6 @@ public sealed class FromSqlQueryOpenEdgeTest(OpenEdgeNorthwindRawSqlQueryFixture
         "SELECT [CustomerID] FROM [Customers] WHERE [CustomerID] = {0}";
     private const string NULL_CUSTOMER_SQL =
         "SELECT CAST(NULL AS VARCHAR(5)) AS [CustomerID] FROM [Customers] WHERE [City] = 'Berlin'";
-    private const string NULL_DISCONTINUED_SQL = """
-        SELECT [ProductID], [ProductName], [SupplierID], [UnitPrice], [UnitsInStock], CAST(NULL AS BIT) AS [Discontinued]
-        FROM [Products]
-        """;
 
     /// <inheritdoc />
     protected override DbParameter CreateDbParameter(string name, object value)
@@ -115,12 +110,4 @@ public sealed class FromSqlQueryOpenEdgeTest(OpenEdgeNorthwindRawSqlQueryFixture
 
     private IQueryable<Product> ProductsWithNullDiscontinued(DbContext context)
         => context.Set<Product>().FromSqlRaw(base.NormalizeDelimitersInRawString(NULL_DISCONTINUED_SQL));
-
-    private static async Task AssertMaterializationErrorAsync<T>(bool async, IQueryable<T> query, string expected)
-    {
-        InvalidOperationException error = async
-            ? await Assert.ThrowsAsync<InvalidOperationException>(() => query.ToListAsync())
-            : Assert.Throws<InvalidOperationException>(() => query.ToList());
-        Assert.Equal(expected, error.Message);
-    }
 }
