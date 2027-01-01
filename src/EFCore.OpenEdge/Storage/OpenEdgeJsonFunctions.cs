@@ -21,6 +21,9 @@ public static class OpenEdgeJsonFunctions
     /// returns a plain decimal count, or zero for an absent or non-array target.
     /// The provider also uses !operator:depth:integer followed by the pointer
     /// to count matching integer properties at a specific array depth.
+    /// Rank requests @A, @D or @N followed by an optional :operator:integer and
+    /// /index return the one-based position of a nullable Int32 array element
+    /// in ascending, descending or original order. Absent elements return zero.
     /// </summary>
     /// <param name="schema">The unquoted SQL owner of the function.</param>
     /// <returns>DDL for direct execution as command text on a Java-enabled SQL broker.</returns>
@@ -52,7 +55,6 @@ public static class OpenEdgeJsonFunctions
         final String MISSING = "0";
         if (doc == null || pointer == null) return MISSING;
         final int MAX_DEPTH = 128;
-        String[] tokens = new String[MAX_DEPTH];
         int count = 0;
         boolean measure = pointer.startsWith("#");
         int offset = 0;
@@ -62,6 +64,44 @@ public static class OpenEdgeJsonFunctions
         int matches = 0;
         long threshold = 0;
         String comparison = "";
+        // A ranked primitive lookup needs only the target and a count. The
+        // ordinary parser below still validates every byte of the document.
+        boolean rank = pointer.startsWith("@");
+        int targetIndex = -1;
+        long target = Long.MIN_VALUE;
+        char order = 'N';
+        if (rank) {
+            int slash = pointer.indexOf('/');
+            if (slash < 2 || (slash != 2 && (slash < 7 || pointer.charAt(2) != ':' || pointer.charAt(5) != ':'))) return MISSING;
+            order = pointer.charAt(1);
+            if (order != 'A' && order != 'D' && order != 'N') return MISSING;
+            try {
+                targetIndex = Integer.parseInt(pointer.substring(slash + 1).trim());
+                // Reject positions beyond even a dense array of single digits
+                // before allocating the parser stack.
+                if (targetIndex < 0 || targetIndex >= (doc.length() - 1) / 2) return MISSING;
+                if (slash != 2) {
+                    comparison = pointer.substring(3, 5);
+                    threshold = Integer.parseInt(pointer.substring(6, slash).trim());
+                }
+                int start = doc.indexOf('[') + 1;
+                if (start == 0) return MISSING;
+                for (int i = 0; i < targetIndex; i++) {
+                    start = doc.indexOf(',', start) + 1;
+                    if (start == 0) return MISSING;
+                }
+                int end = doc.indexOf(',', start);
+                if (end < 0) end = doc.indexOf(']', start);
+                if (end <= start) return MISSING;
+                String text = doc.substring(start, end).trim();
+                if (!text.equals("null")) target = Integer.parseInt(text);
+            } catch (NumberFormatException invalid) {
+                return MISSING;
+            }
+            arrayDepth = 0;
+            offset = pointer.length();
+        }
+        String[] tokens = new String[MAX_DEPTH];
         if (pointer.startsWith("!")) {
             int colon = pointer.indexOf(':', 4);
             int slash = pointer.indexOf('/');
@@ -93,7 +133,9 @@ public static class OpenEdgeJsonFunctions
             tokens[count++] = token.toString();
         }
 
-        if (arrayDepth >= 0) {
+        if (rank) {
+            count = 1;
+        } else if (arrayDepth >= 0) {
             if (arrayDepth >= count || count == MAX_DEPTH) return MISSING;
             // Reserve one path segment for all elements of the selected array.
             for (int token = count; token > arrayDepth; token--) tokens[token] = tokens[token - 1];
@@ -162,6 +204,8 @@ public static class OpenEdgeJsonFunctions
                 continue;
             }
 
+            if (rank && ((depth == 0 && c != '[') || (depth != 0 && (c == '[' || c == (char)123
+                || c == (char)34 || c == 't' || c == 'f')))) return MISSING;
             if (c == (char)34) {
                 cursor++;
                 StringBuilder decoded = new StringBuilder();
@@ -229,6 +273,8 @@ public static class OpenEdgeJsonFunctions
             }
 
             boolean capture = selected[depth] && depth == count;
+            long value = Long.MIN_VALUE;
+            boolean number = false;
             if (doc.startsWith("true", cursor)) {
                 cursor += 4;
                 if (capture) result = "1";
@@ -260,20 +306,36 @@ public static class OpenEdgeJsonFunctions
                     if (digits == cursor) return MISSING;
                 }
                 if (capture && arrayDepth >= 0) {
-                    long value;
                     try {
                         value = Long.parseLong(doc.substring(start, cursor));
                     } catch (NumberFormatException invalid) {
                         return MISSING;
                     }
-                    if ((comparison.equals("EQ") && value == threshold)
-                        || (comparison.equals("NE") && value != threshold)
-                        || (comparison.equals("GT") && value > threshold)
-                        || (comparison.equals("GE") && value >= threshold)
-                        || (comparison.equals("LT") && value < threshold)
-                        || (comparison.equals("LE") && value <= threshold)) matches++;
+                    if (rank && (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE)) return MISSING;
+                    number = true;
                 } else if (capture) {
                     result = doc.substring(start, cursor);
+                }
+            }
+            if (capture && arrayDepth >= 0) {
+                boolean included = rank && comparison.length() == 0 || (number
+                    && ((comparison.equals("EQ") && value == threshold)
+                    || (comparison.equals("NE") && value != threshold)
+                    || (comparison.equals("GT") && value > threshold)
+                    || (comparison.equals("GE") && value >= threshold)
+                    || (comparison.equals("LT") && value < threshold)
+                    || (comparison.equals("LE") && value <= threshold)));
+                if (rank) {
+                    int position = indices[0] - 1;
+                    if (!included && position == targetIndex) return MISSING;
+                    // The sentinel sorts NULL below every Int32. Equal values
+                    // retain source order to preserve their multiplicities.
+                    boolean preceding = position <= targetIndex;
+                    if (order == 'A' && value != target) preceding = value < target;
+                    if (order == 'D' && value != target) preceding = value > target;
+                    if (included && preceding) matches++;
+                } else if (included) {
+                    matches++;
                 }
             }
             state = AFTER;

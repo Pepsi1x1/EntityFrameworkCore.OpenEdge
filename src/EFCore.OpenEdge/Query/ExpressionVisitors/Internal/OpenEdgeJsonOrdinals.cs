@@ -80,17 +80,52 @@ internal static class OpenEdgeJsonOrdinals
                     : new InnerJoinExpression(positions, predicate);
             }
 
-            // Every column from the eliminated join is constant NULL. Ordering
-            // by its literal replacement is redundant and invalid on OpenEdge.
-            IReadOnlyList<OrderingExpression> orderings = empty
-                ? [.. select.Orderings.Where(order => order.Expression is not ColumnExpression key || key.TableAlias != alias)]
-                : select.Orderings;
+            IReadOnlyList<OrderingExpression> orderings = LiftOrderings(select.Orderings, collection, alias, empty, sql);
             SelectExpression result = select.Update(tables, select.Predicate, select.GroupBy, select.Having,
                 select.Projection, orderings, select.Offset, select.Limit);
             select = new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(result);
         }
 
         return select;
+    }
+
+    private static IReadOnlyList<OrderingExpression> LiftOrderings(IReadOnlyList<OrderingExpression> orderings,
+        SelectExpression collection, string alias, bool empty, ISqlExpressionFactory sql)
+    {
+        if (!empty && collection.Orderings is not [{ Expression: not ColumnExpression }])
+        {
+            return orderings;
+        }
+
+        List<OrderingExpression> result = new List<OrderingExpression>();
+        foreach (OrderingExpression order in orderings)
+        {
+            if (order.Expression is ColumnExpression key && key.TableAlias == alias)
+            {
+                // Every column from the eliminated join is constant NULL.
+                // Ordering by its literal replacement is invalid on OpenEdge.
+                if (empty)
+                {
+                    continue;
+                }
+
+                if (key.IsNullable && collection.Projection.Any(projection => projection.Alias == key.Name
+                    && projection.Expression.Equals(collection.Orderings[0].Expression)))
+                {
+                    // The SQL generator adds NULL ordering to columns. Retain
+                    // it when lifting a nullable key into a computed expression.
+                    SqlExpression missing = sql.IsNull(key);
+                    SqlExpression zero = sql.ApplyDefaultTypeMapping(sql.Constant(0));
+                    SqlExpression one = sql.Constant(1, zero.TypeMapping);
+                    SqlExpression bucket = sql.Case([new CaseWhenClause(missing, zero)], one);
+                    result.Add(new OrderingExpression(bucket, order.IsAscending));
+                }
+            }
+
+            result.Add(order);
+        }
+
+        return result;
     }
 
     private static SqlExpression? PagePredicate(SelectExpression collection, SqlExpression predicate,
@@ -111,7 +146,7 @@ internal static class OpenEdgeJsonOrdinals
             || collection.Offset is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression)
             || collection.Limit is not (null or SqlConstantExpression { Value: int } or SqlParameterExpression))
         {
-            return null;
+            return OpenEdgePrimitiveArrayRank.Translate(collection, predicate, alias, name, sql);
         }
 
         SqlExpression? page = null;

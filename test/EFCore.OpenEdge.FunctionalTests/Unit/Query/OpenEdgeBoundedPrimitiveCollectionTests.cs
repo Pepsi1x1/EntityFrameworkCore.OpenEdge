@@ -224,6 +224,67 @@ public sealed class OpenEdgeBoundedPrimitiveCollectionTests
         Assert.Contains("EF_JSON_TOKEN", sql);
     }
 
+    /// <summary>Sorting nullable values can move the first element away from ordinal zero.</summary>
+    [Fact]
+    public void RanksNullableIntegersBeforeSkipping()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Optional.OrderBy(number => number).Skip(1).ToList()).ToQueryString();
+
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("'@A/'", sql);
+        Assert.Contains(" > 1", sql);
+        Assert.Contains(" IS NULL THEN 0", sql);
+        Assert.Contains("ORDER BY", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.Equal(1, sql.Split("1000 * d.n").Length - 1);
+    }
+
+    /// <summary>The predicate selects the values that take part in the ranking.</summary>
+    [Fact]
+    public void RanksFilteredIntegersInDescendingOrder()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Readings.Where(number => number > 3)
+                .OrderByDescending(number => number).Skip(2).Take(4).ToList()).ToQueryString();
+
+        Assert.Contains("'@D:GT:3/'", sql);
+        Assert.Contains(" > 2", sql);
+        Assert.Contains(" <= 6", sql);
+        Assert.Contains(" DESC", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Equal(1, sql.Split("1000 * d.n").Length - 1);
+    }
+
+    /// <summary>Without a sort a filter still changes the position of subsequent items.</summary>
+    [Fact]
+    public void PagesMatchingElementsInOriginalOrder()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Readings.Where(number => number < -1).Take(2).ToList()).ToQueryString();
+
+        Assert.Contains("'@N:LT:-1/'", sql);
+        Assert.Contains(" <= 2", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain("FETCH FIRST", sql);
+    }
+
+    /// <summary>An arbitrary sort key must not be replaced with the unmodified integer value.</summary>
+    [Fact]
+    public void DoesNotRankByTheWrongSortExpression()
+    {
+        using ArrayContext context = CreateContext();
+        string sql = context.Set<Entry>().OrderBy(entry => entry.Id)
+            .Select(entry => entry.Readings.OrderBy(number => number % 3).Skip(1).ToList()).ToQueryString();
+
+        Assert.DoesNotContain("'@A/", sql);
+        Assert.Contains("MOD(", sql);
+    }
+
     private static ArrayContext CreateContext()
     {
         DbContextOptions<ArrayContext> options = new DbContextOptionsBuilder<ArrayContext>().UseOpenEdge("DSN=Offline").Options;

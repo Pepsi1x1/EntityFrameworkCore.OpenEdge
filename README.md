@@ -175,7 +175,9 @@ command.CommandText = OpenEdgeJsonFunctions.CreateSql("Support");
 command.ExecuteNonQuery();
 ```
 
-**Upgrading an existing installation** requires replacing `EF_JSON_TOKEN` in every affected schema before running collection queries. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above. The previous function treats array length requests as missing values, so a query can incorrectly return an empty collection. Application queries never install or replace the function.
+**Upgrading an existing installation** requires replacing the provider’s earlier `EF_JSON_TOKEN` in every affected schema before running collection queries. Older definitions return zero for unsupported length or rank requests, which can silently empty a result. Verify that the existing definition belongs to this provider before removing it. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above. Application queries never install or replace the function.
+
+To verify the upgrade, run `SELECT "Support"."EF_JSON_TOKEN"('[2,null,2]', '@A/0') FROM SYSPROGRESS.SYSCALCTABLE` with your schema name. The result should be `2`. Sorted pages of `int` and `int?` arrays use one-based ranks, with nulls first in ascending order and ties resolved by array position. Simple integer comparisons can filter the values before paging.
 
 The provider can then translate scalar filters such as `context.Tickets.Where(t => t.Details.Priority == 7)`. For collections of objects stored in bounded JSON columns, it can also translate filtered counts and `SelectMany`. The function accepts `#` for the root array length and `#/Lines` for the length of the array at `/Lines`. A missing, null or non-array target has length zero.
 

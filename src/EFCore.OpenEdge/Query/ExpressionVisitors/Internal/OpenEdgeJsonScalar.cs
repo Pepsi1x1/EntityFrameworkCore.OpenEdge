@@ -40,6 +40,12 @@ internal static class OpenEdgeJsonScalar
         }
 
         RelationalTypeMapping text = mappings.GetMapping(typeof(string));
+        return Read(scalar, column, sql, text);
+    }
+
+    internal static SqlExpression Read(JsonScalarExpression scalar, ColumnExpression column,
+        ISqlExpressionFactory sql, RelationalTypeMapping text)
+    {
         SqlExpression path = Pointer(scalar.Path, sql, text);
         RelationalTypeMapping? mapping = scalar.TypeMapping;
         Type providerType = mapping?.Converter?.ProviderClrType ?? scalar.Type;

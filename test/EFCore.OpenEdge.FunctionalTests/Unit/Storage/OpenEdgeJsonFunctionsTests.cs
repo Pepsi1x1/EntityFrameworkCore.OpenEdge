@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using EntityFrameworkCore.OpenEdge.Storage;
 using Xunit;
 
@@ -19,6 +20,16 @@ public sealed class OpenEdgeJsonFunctionsTests
         Assert.Contains("RETURN VARCHAR(31995)", create);
         Assert.DoesNotContain("?", create);
         Assert.Equal("DROP FUNCTION \"billing\"\"west\".\"EF_JSON_TOKEN\"", drop);
+    }
+
+    /// <summary>The ODBC escape scanner sees SQL quotes even in Java line comments.</summary>
+    [Fact]
+    public void FunctionBodyKeepsSqlQuotesBalanced()
+    {
+        string create = OpenEdgeJsonFunctions.CreateSql("Support");
+        string[] lines = create.Split('\n');
+
+        Assert.All(lines, line => Assert.Equal(0, line.Count(character => character == '\'') % 2));
     }
 
     /// <summary>Invalid owners must fail before either statement can run.</summary>

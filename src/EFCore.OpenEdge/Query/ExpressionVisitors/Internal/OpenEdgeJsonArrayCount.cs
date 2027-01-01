@@ -117,6 +117,18 @@ internal static class OpenEdgeJsonArrayCount
                 : sql.Function("GREATEST", [zero, value], false, [false, false], typeof(int), aggregate.TypeMapping);
     }
 
+    internal static string? Operator(ExpressionType type, bool reverse)
+        => type switch
+        {
+            ExpressionType.Equal => "EQ",
+            ExpressionType.NotEqual => "NE",
+            ExpressionType.GreaterThan => reverse ? "LT" : "GT",
+            ExpressionType.GreaterThanOrEqual => reverse ? "LE" : "GE",
+            ExpressionType.LessThan => reverse ? "GT" : "LT",
+            ExpressionType.LessThanOrEqual => reverse ? "GE" : "LE",
+            _ => null
+        };
+
     private static SqlExpression? Comparison(SqlExpression filter, ColumnExpression document,
         string array, ColumnExpression ordinal, ISqlExpressionFactory sql, RelationalTypeMapping text)
     {
@@ -137,16 +149,7 @@ internal static class OpenEdgeJsonArrayCount
             return null;
         }
 
-        string? operation = comparison.OperatorType switch
-        {
-            ExpressionType.Equal => "EQ",
-            ExpressionType.NotEqual => "NE",
-            ExpressionType.GreaterThan => reverse ? "LT" : "GT",
-            ExpressionType.GreaterThanOrEqual => reverse ? "LE" : "GE",
-            ExpressionType.LessThan => reverse ? "GT" : "LT",
-            ExpressionType.LessThanOrEqual => reverse ? "GE" : "LE",
-            _ => null
-        };
+        string? operation = Operator(comparison.OperatorType, reverse);
         if (operation == null)
         {
             return null;
