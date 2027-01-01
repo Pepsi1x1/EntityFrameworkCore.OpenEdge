@@ -25,7 +25,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression independent = RewriteIndependentSources(select, sql);
             independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
-            // OpenEdge can apply a join or an outer filter before a derived FETCH.
+            // OpenEdge can apply a join, filter or new sort before a derived FETCH.
             // Restrict each independent page in its own scope before composing it.
             TableExpressionBase[]? tables = null;
             for (int i = 0; i < rewritten.Tables.Count; i++)
@@ -34,8 +34,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 SelectExpression? page = table switch
                 {
                     SelectExpression source when rewritten.Predicate != null
-                        || rewritten.Tables is [_, InnerJoinExpression or CrossJoinExpression, ..] => source,
-                    CrossJoinExpression { Table: SelectExpression source } => source,
+                        || rewritten.Tables is [_, InnerJoinExpression or CrossJoinExpression, ..]
+                        || ReordersPage(rewritten, source) => source,
+                    JoinExpressionBase { Table: SelectExpression source }
+                        when table is CrossJoinExpression || select.Tables[i] is InnerJoinExpression or LeftJoinExpression => source,
                     _ => null
                 };
                 if (page == null || !IsOrderedParentPage(page))
@@ -50,7 +52,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 }
 
                 tables ??= [.. rewritten.Tables];
-                tables[i] = table is CrossJoinExpression join ? join.Update(restricted) : restricted;
+                tables[i] = table is JoinExpressionBase join ? join.Update(restricted) : restricted;
             }
 
             return tables == null
@@ -70,6 +72,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             SelectExpression? restricted = CreateWindow(page, page.Predicate, [], null, sql, mappings);
             return restricted == null ? membership : membership.Update(membership.Item, restricted);
+        }
+
+        private static bool ReordersPage(SelectExpression outer, SelectExpression page)
+        {
+            if (outer.Tables.Count != 1 || page is { Offset: null, Limit: null })
+            {
+                return false;
+            }
+
+            // Reverse and Last reverse the order outside a page. A repeated
+            // ordering on the same projected keys can keep its original FETCH.
+            int length = Math.Min(outer.Orderings.Count, page.Orderings.Count);
+            for (int i = 0; i < length; i++)
+            {
+                OrderingExpression before = page.Orderings[i];
+                OrderingExpression after = outer.Orderings[i];
+                if (before.IsAscending != after.IsAscending || before.Expression is not ColumnExpression key
+                    || !after.Expression.Equals(ProjectedColumn(page, key)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsOrderedParentPage(SelectExpression parent)
