@@ -71,6 +71,27 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" <= \"\\w+\"[.]\"Id\"", sql);
         }
 
+        /// <summary>A grouped left join exposes its complete key through the projected aliases.</summary>
+        [Fact]
+        public void RanksGroupedResultsByTheirProjectedKey()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = (
+                from customer in context.Customers
+                join totals in context.Orders
+                    .GroupBy(order => new { order.CustomerId, order.Status })
+                    .Select(bucket => new { Buyer = bucket.Key.CustomerId, State = bucket.Key.Status, Count = bucket.Count() })
+                    on customer.Id equals totals.Buyer into matches
+                from totals in matches.DefaultIfEmpty()
+                group new { customer, totals } by customer.Id into rows
+                select new { rows.Key, First = rows.Select(row => row.totals).FirstOrDefault() })
+                .ToQueryString();
+
+            Assert.DoesNotContain("ROW_NUMBER", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"Buyer\" = \"\\w+\"[.]\"Buyer\"", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"State\" IS NULL", sql);
+        }
+
         /// <summary>The subquery filter must refer to the candidate and keep its local alias.</summary>
         [Fact]
         public void CorrelatedFilterCountsOnlyMatchingCandidates()
@@ -100,6 +121,39 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.DoesNotContain("ROW_NUMBER", sql);
             Assert.Contains("SELECT COUNT(*) FROM", sql);
             Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" = \"\\w+\"[.]\"Id\"", sql);
+        }
+
+        /// <summary>OpenEdge must apply the outer page before an ordinary inner join multiplies its rows.</summary>
+        [Fact]
+        public void RanksOrderedParentsBeforeAnInnerJoin()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers
+                .Where(customer => customer.Age > 18)
+                .OrderByDescending(customer => customer.Id).Skip(1).Take(2)
+                .Join(context.Orders, customer => customer.Id, order => order.CustomerId, (customer, order) => order.Id)
+                .ToQueryString();
+
+            Assert.DoesNotContain("FETCH", sql);
+            Assert.DoesNotContain("OFFSET", sql);
+            Assert.Contains("INNER JOIN", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"Age\" > 18", sql);
+            Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" >= \"\\w+\"[.]\"Id\"", sql);
+            Assert.Contains("\"oe_position\" > 1", sql);
+            Assert.Contains("\"oe_position\" <= 3", sql);
+        }
+
+        /// <summary>Do not impose a key-based order when the parent's requested ordering admits ties.</summary>
+        [Fact]
+        public void LeavesNonUniqueParentOrderingIntact()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.OrderBy(customer => customer.Age).Take(2)
+                .Join(context.Orders, customer => customer.Id, order => order.CustomerId, (customer, order) => order.Id)
+                .ToQueryString();
+
+            Assert.Contains("FETCH FIRST 2 ROWS ONLY", sql);
+            Assert.DoesNotContain("oe_position", sql);
         }
 
         private static ECommerceTestContext CreateContext()

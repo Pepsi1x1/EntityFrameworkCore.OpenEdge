@@ -20,6 +20,29 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 return false;
             }
 
+            if (source is SelectExpression { GroupBy.Count: > 0 } grouped)
+            {
+                // GROUP BY gives one row per complete tuple, including a null group.
+                // Missing any component would let separate groups collapse into a tie.
+                foreach (SqlExpression term in grouped.GroupBy)
+                {
+                    if (term is not ColumnExpression column)
+                    {
+                        return false;
+                    }
+
+                    int ordinal = FindColumn(grouped, column.TableAlias, column.Name);
+                    if (ordinal < 0)
+                    {
+                        return false;
+                    }
+
+                    AddKey(grouped.Projection[ordinal], source.Alias, keys, optional || column.IsNullable);
+                }
+
+                return true;
+            }
+
             if (source is SelectExpression { Tables: [TableExpressionBase first, ..], GroupBy.Count: 0, Having: null, IsDistinct: false } select
                 && first.Alias != null && select.Tables.Skip(1).All(HasAtMostOneMatch))
             {

@@ -24,16 +24,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         {
             SelectExpression independent = RewriteIndependentSources(select, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
-            if (select.Tables is not [SelectExpression owner, CrossApplyExpression, ..]
+            if (select.Tables is not [SelectExpression owner, CrossApplyExpression or InnerJoinExpression, ..]
                 || rewritten.Tables[1] is not (InnerJoinExpression or CrossJoinExpression)
                 || !IsOrderedParentPage(owner))
             {
                 return rewritten;
             }
 
-            // OpenEdge can apply an inner join before a derived FETCH. This gives
-            // split queries children of parents beyond the requested page. Rank the
-            // parent independently, using exactly the root query's deterministic order.
+            // OpenEdge can apply an inner join before a derived FETCH, including joins
+            // already translated by EF. Rank the parent independently, using exactly
+            // the root query's deterministic order.
             SelectExpression? restricted = CreateWindow(owner, owner.Predicate, [], null, sql, mappings);
             if (restricted == null)
             {
