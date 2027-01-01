@@ -8,6 +8,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
     /// </summary>
     internal static class OpenEdgeSearchCondition
     {
+        internal static bool RequiresScalarProjection(SqlFunctionExpression function)
+            => function is { IsBuiltIn: true, Name: "COALESCE", Arguments: [ScalarSubqueryExpression, _] };
+
         internal static bool IsPredicate(SqlExpression expression)
         {
             return expression switch

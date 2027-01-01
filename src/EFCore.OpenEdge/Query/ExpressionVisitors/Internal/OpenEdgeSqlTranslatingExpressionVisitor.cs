@@ -7,6 +7,7 @@ using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 {
@@ -160,8 +161,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         private SqlExpression Extremum(string name, IReadOnlyList<SqlExpression> expressions, Type resultType)
         {
+            // EF can place a combined Take directly in a row limit, without a surrounding
+            // expression to infer its mapping. Preserve any mapping supplied by a column.
+            RelationalTypeMapping? mapping = ExpressionExtensions.InferTypeMapping(expressions);
             IEnumerable<bool> nullability = Enumerable.Repeat(true, expressions.Count);
-            return this._sql.Function(name, expressions, true, nullability, resultType);
+            SqlExpression function = this._sql.Function(name, expressions, true, nullability, resultType, mapping);
+            return this._sql.ApplyDefaultTypeMapping(function);
         }
     }
 }

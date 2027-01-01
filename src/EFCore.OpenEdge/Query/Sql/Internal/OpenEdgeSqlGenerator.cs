@@ -202,6 +202,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
         {
+            if (OpenEdgeSearchCondition.RequiresScalarProjection(sqlFunctionExpression))
+            {
+                // Directly filtering on COALESCE over a correlated scalar subquery can
+                // discard an empty result before the fallback runs (or fail in opt_mvrs).
+                // The one-row source evaluates the same expression as a projection.
+                base.Sql.Append("(SELECT ");
+                base.VisitSqlFunction(sqlFunctionExpression);
+                base.Sql.Append(SINGLE_ROW_SOURCE).Append(")");
+                return sqlFunctionExpression;
+            }
+
             if (sqlFunctionExpression is { IsBuiltIn: true, Name: "LENGTH" or "LOCATE", Arguments: { } arguments })
             {
                 // A null search parameter becomes an untyped NULL during EF's nullability pass.
@@ -335,9 +346,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 return base.VisitProjection(projection);
             }
 
-            if (value is ColumnExpression { IsNullable: true })
+            if (value is ColumnExpression { IsNullable: true } or ScalarSubqueryExpression)
             {
-                // Preserve NULL independently of true and false on nullable BIT columns.
+                // A scalar subquery can yield NULL for a missing row even when the BIT column
+                // it projects is required. CASE WHEN would turn that missing value into false.
                 base.Sql.Append("CAST(");
                 base.Visit(value);
                 base.Sql.Append(" AS INT)");
@@ -415,18 +427,83 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             this.EndScalarPredicate();
         }
 
+        protected override void GenerateLike(LikeExpression expression, bool negated)
+        {
+            if (expression.Pattern is ColumnExpression { TypeMapping: StringTypeMapping mapping } column)
+            {
+                // OpenEdge accepts an expression as a LIKE pattern but rejects a qualified column.
+                // Use the pattern's own width, which can be greater than the value being matched.
+                OpenEdgeLargeObject.EnsureComparable(mapping);
+                int width = mapping.Size ?? OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE;
+                RelationalTypeMapping target = mapping.WithStoreTypeAndSize($"VARCHAR({width})", width);
+                SqlUnaryExpression pattern = new SqlUnaryExpression(ExpressionType.Convert, column, column.Type, target);
+                expression = expression.Update(expression.Match, pattern, expression.EscapeChar);
+            }
+
+            base.GenerateLike(expression, negated);
+        }
+
         protected override void GenerateIn(InExpression expression, bool negated)
         {
             OpenEdgeLargeObject.EnsureComparable(expression.Item.TypeMapping);
-            if (!this._insideCase || expression.Subquery == null)
+            ValuesExpression? rows = GetNullableConstantRows(expression);
+            bool scalar = this._insideCase && (expression.Subquery != null || rows != null);
+            if (scalar)
             {
-                base.GenerateIn(expression, negated);
-                return;
+                this.BeginScalarPredicate();
             }
 
-            this.BeginScalarPredicate();
-            base.GenerateIn(expression, negated);
-            this.EndScalarPredicate();
+            if (rows == null)
+            {
+                base.GenerateIn(expression, negated);
+            }
+            else
+            {
+                // OpenEdge rejects NULL in a literal list. A one-column subquery retains
+                // SQL's unknown result on a miss, including for NOT IN.
+                base.Visit(expression.Item);
+                base.Sql.Append(negated ? " NOT IN (" : " IN (");
+                this.GenerateValues(rows);
+                base.Sql.Append(")");
+            }
+
+            if (scalar)
+            {
+                this.EndScalarPredicate();
+            }
+        }
+
+        private static ValuesExpression? GetNullableConstantRows(InExpression expression)
+        {
+            if (expression.Values is not { Count: > 0 } values)
+            {
+                return null;
+            }
+
+            bool hasNull = false;
+            foreach (SqlExpression value in values)
+            {
+                // Parameters cannot be moved into SELECT lists on the OpenEdge wire driver.
+                if (value is not SqlConstantExpression literal)
+                {
+                    return null;
+                }
+
+                hasNull |= literal.Value == null;
+            }
+
+            if (!hasNull)
+            {
+                return null;
+            }
+
+            RowValueExpression[] rows = new RowValueExpression[values.Count];
+            for (int index = 0; index < values.Count; index++)
+            {
+                rows[index] = new RowValueExpression([values[index]]);
+            }
+
+            return new ValuesExpression(null, rows, [string.Empty]);
         }
 
         private void BeginScalarPredicate()

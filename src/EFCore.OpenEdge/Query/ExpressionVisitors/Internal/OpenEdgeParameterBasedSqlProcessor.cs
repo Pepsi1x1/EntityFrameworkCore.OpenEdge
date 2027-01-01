@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
 using Microsoft.EntityFrameworkCore.Query;
@@ -26,6 +27,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         public override Expression Process(Expression queryExpression, ParametersCacheDecorator parametersDecorator)
         {
             Expression processed = base.Process(queryExpression, parametersDecorator);
+            processed = OpenEdgeScalarCorrelation.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             processed = OpenEdgeTopPerPartition.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             processed = OpenEdgeOrdering.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             OpenEdgeSqlExpressionVisitor visitor = new OpenEdgeSqlExpressionVisitor(
@@ -50,14 +52,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             protected override Expression VisitExtension(Expression node)
             {
-                // Each row of an expanded collection becomes a SELECT list on OpenEdge.
-                if (node is ProjectionExpression or ValuesExpression { RowValues: not null })
+                // Expanded rows and scalar COALESCE wrappers introduce SELECT lists too.
+                if (node is ProjectionExpression or ValuesExpression { RowValues: not null }
+                    || node is SqlFunctionExpression functionToProject && OpenEdgeSearchCondition.RequiresScalarProjection(functionToProject))
                 {
                     bool previous = this._inProjection;
                     this._inProjection = true;
                     Expression result = base.VisitExtension(node);
                     this._inProjection = previous;
-                    return result;
+                    return result is SqlFunctionExpression { Arguments: { } inputs } projected && projected.Type == typeof(bool)
+                        ? this.ProcessBooleanCoalesce(projected, inputs)
+                        : result;
                 }
 
                 if (node is SqlBinaryExpression binaryMask && OpenEdgeBitwiseExpressions.IsBitwise(binaryMask)
@@ -116,10 +121,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
+                    UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
+                    PredicateJoinExpressionBase join => join.Update(join.Table, this.AsPredicate(join.JoinPredicate)),
                     SqlBinaryExpression binary => this.ProcessBinary(binary),
                     SqlUnaryExpression { OperatorType: ExpressionType.Not } unary
                         when unary.Type == typeof(bool) => this.ProcessNegation(unary),
                     CaseExpression conditional => this.ProcessCase(conditional),
+                    SqlFunctionExpression { IsBuiltIn: true, Name: "COALESCE", Arguments: { } arguments } function
+                        when function.Type == typeof(bool) => this.ProcessBooleanCoalesce(function, arguments),
                     _ => visited
                 };
             }
@@ -188,13 +197,37 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SqlExpression? InlinePageValue(SqlExpression? expression)
             {
-                if (expression is not SqlParameterExpression parameter)
+                if (expression is SqlParameterExpression parameter)
+                {
+                    object value = this.ReadParameter(parameter) ?? 0;
+                    return sql.Constant(value, parameter.TypeMapping);
+                }
+
+                // FETCH and OFFSET require literals. EF combines repeated Take calls using
+                // LEAST, which may itself contain a previously combined row limit.
+                if (expression is not SqlFunctionExpression
+                    {
+                        IsBuiltIn: true, Name: "LEAST" or "GREATEST", Arguments: { Count: > 0 } arguments
+                    } bound || bound.Type != typeof(int))
                 {
                     return expression;
                 }
 
-                object value = this.ReadParameter(parameter) ?? 0;
-                return sql.Constant(value, parameter.TypeMapping);
+                bool minimum = bound.Name == "LEAST";
+                int result = minimum ? int.MaxValue : int.MinValue;
+                bool sensitive = false;
+                foreach (SqlExpression argument in arguments)
+                {
+                    if (this.InlinePageValue(argument) is not SqlConstantExpression { Value: int number } literal)
+                    {
+                        return expression;
+                    }
+
+                    sensitive |= literal.IsSensitive || argument is SqlParameterExpression;
+                    result = minimum ? Math.Min(result, number) : Math.Max(result, number);
+                }
+
+                return sql.Constant(result, sensitive, bound.TypeMapping);
             }
 
             private SqlExpression ProcessBinary(SqlBinaryExpression binary)
@@ -228,21 +261,47 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return sql.Equal(unary.Operand, zero);
             }
 
+            private SqlExpression ProcessBooleanCoalesce(
+                SqlFunctionExpression function, IReadOnlyList<SqlExpression> arguments)
+            {
+                if (arguments is [SqlExpression predicate, SqlConstantExpression { Value: false }]
+                    && OpenEdgeSearchCondition.IsPredicate(predicate))
+                {
+                    // CASE WHEN already falls back to false for both FALSE and UNKNOWN.
+                    return this.AsCaseResult(predicate);
+                }
+
+                SqlExpression[]? values = null;
+                for (int index = 0; index < arguments.Count; index++)
+                {
+                    if (OpenEdgeSearchCondition.IsPredicate(arguments[index]))
+                    {
+                        values ??= [.. arguments];
+                        values[index] = this.AsCaseResult(arguments[index], preserveUnknown: true);
+                    }
+                }
+
+                return values == null ? function : function.Update(null, values);
+            }
+
             private CaseExpression ProcessCase(CaseExpression conditional)
             {
+                SqlExpression? operand = conditional.Operand == null
+                    ? null : this.AsCaseResult(conditional.Operand, preserveUnknown: true);
                 CaseWhenClause[] cases = new CaseWhenClause[conditional.WhenClauses.Count];
                 for (int i = 0; i < cases.Length; i++)
                 {
                     CaseWhenClause clause = conditional.WhenClauses[i];
-                    SqlExpression test = conditional.Operand == null ? this.AsPredicate(clause.Test) : clause.Test;
+                    SqlExpression test = operand == null
+                        ? this.AsPredicate(clause.Test) : this.AsCaseResult(clause.Test, preserveUnknown: true);
                     cases[i] = new CaseWhenClause(test, this.AsCaseResult(clause.Result));
                 }
 
                 SqlExpression? fallback = conditional.ElseResult == null ? null : this.AsCaseResult(conditional.ElseResult);
-                return conditional.Update(conditional.Operand, cases, fallback);
+                return conditional.Update(operand, cases, fallback);
             }
 
-            private SqlExpression AsCaseResult(SqlExpression value)
+            private SqlExpression AsCaseResult(SqlExpression value, bool preserveUnknown = false)
             {
                 // OpenEdge accepts predicates in WHEN, but THEN and ELSE require scalar values.
                 // Keep a missing ELSE as NULL, independently of a false predicate.
@@ -254,6 +313,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
                 SqlExpression whenTrue = sql.Constant(true, boolean);
                 SqlExpression whenFalse = sql.Constant(false, boolean);
+                if (preserveUnknown)
+                {
+                    // COALESCE must reach the fallback and a simple CASE must skip
+                    // both Boolean arms when the comparison evaluates to UNKNOWN.
+                    return new CaseExpression(
+                        [new CaseWhenClause(value, whenTrue), new CaseWhenClause(sql.Not(value), whenFalse)], null);
+                }
+
                 return sql.Case([new CaseWhenClause(value, whenTrue)], whenFalse);
             }
 

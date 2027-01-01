@@ -8,20 +8,49 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
     /// <summary>Checks expression contexts that require scalar Boolean values.</summary>
     public sealed class OpenEdgeConditionalTests
     {
+        /// <summary>DefaultIfEmpty uses a left join with a constant condition.</summary>
+        [Fact]
+        public void DefaultIfEmptyUsesAnUnconditionalJoinPredicate()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.Where(customer => customer.Id < 1)
+                .Select(customer => customer.Age).DefaultIfEmpty().ToQueryString();
+
+            Assert.Contains("LEFT JOIN", sql);
+            Assert.Contains(" ON 1 = 1", sql);
+        }
+
+        /// <summary>A BIT column used as a join condition needs an explicit comparison.</summary>
+        [Fact]
+        public void BooleanJoinKeyUsesAPredicate()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.Join(context.Orders,
+                customer => customer.IsActive, order => true,
+                (customer, order) => new { customer.Id, OrderId = order.Id }).ToQueryString();
+
+            Assert.Contains(" ON \"c\".\"IsActive\" = 1", sql);
+        }
+
         /// <summary>Both branches of a conditional can return a SQL predicate.</summary>
         [Fact]
         public void ProjectsPredicatesOnBothBranches()
         {
-            DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
-                .UseOpenEdge("DSN=Offline")
-                .Options;
-            using ECommerceTestContext context = new ECommerceTestContext(options);
+            using ECommerceTestContext context = CreateContext();
             string sql = context.Customers
                 .Select(customer => customer.Id > 10 ? customer.Name.StartsWith("A") : customer.Id == 1)
                 .ToQueryString();
 
             Assert.Matches(@"THEN CASE\s+WHEN [^\r\n]* LIKE ", sql);
             Assert.Matches(@"ELSE CASE\s+WHEN [^\r\n]* = 1 THEN 1", sql);
+        }
+
+        private static ECommerceTestContext CreateContext()
+        {
+            DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
+                .UseOpenEdge("DSN=Offline")
+                .Options;
+            return new ECommerceTestContext(options);
         }
     }
 }

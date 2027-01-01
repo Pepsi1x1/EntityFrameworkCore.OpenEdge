@@ -11,6 +11,37 @@ namespace EFCore.OpenEdge.FunctionalTests.Query
     /// </summary>
     public sealed class OpenEdgeExpressionTests : ECommerceTestBase
     {
+        /// <summary>A missing scalar Boolean must fall back to the predicate for that customer.</summary>
+        [Fact]
+        public void MissingScalarBooleanFallsBackToAComparison()
+        {
+            using ECommerceTestContext context = base.CreateContext();
+            int[] selected = context.Customers
+                .Where(customer => context.Customers.Where(other => other.Id == -customer.Id)
+                    .Select(other => (bool?)other.IsActive).FirstOrDefault() ?? (customer.Id < 2 || customer.Id > 9))
+                .OrderBy(customer => customer.Id).Select(customer => customer.Id).ToArray();
+
+            Assert.Equal(new[] { 1, 10 }, selected);
+        }
+
+        /// <summary>Only keys inside the ordered page may be modified by a bulk update.</summary>
+        [Fact]
+        public void BulkUpdateRestrictsWritesToTheSelectedPage()
+        {
+            using ECommerceTestContext context = base.CreateContext();
+            int[] before = context.Customers.OrderBy(customer => customer.Id)
+                .Select(customer => customer.Age).ToArray();
+
+            int updated = context.Customers.Where(customer => customer.Id >= 3)
+                .OrderByDescending(customer => customer.Id).Skip(2).Take(3)
+                .ExecuteUpdate(setters => setters.SetProperty(customer => customer.Age, customer => customer.Age + 1));
+
+            Assert.Equal(3, updated);
+            int[] after = context.Customers.OrderBy(customer => customer.Id)
+                .Select(customer => customer.Age).ToArray();
+            Assert.Equal(before.Select((age, index) => index is >= 5 and <= 7 ? age + 1 : age), after);
+        }
+
         /// <summary>Bulk DML must reuse the filters translated by the query pipeline.</summary>
         [Fact]
         public void BulkOperationsFilterAndModifyOnlyMatchingRows()
