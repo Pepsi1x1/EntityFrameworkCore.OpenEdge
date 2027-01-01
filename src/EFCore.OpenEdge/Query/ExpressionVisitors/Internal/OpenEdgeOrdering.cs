@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
 namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 {
-    /// <summary>Resolves scalar subquery sort keys through their one-based SELECT positions.</summary>
+    /// <summary>Resolves predicate and subquery sort keys through their one-based SELECT positions.</summary>
     internal static class OpenEdgeOrdering
     {
         internal static Expression Rewrite(Expression query, ISqlExpressionFactory sql)
@@ -65,7 +65,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     continue;
                 }
 
-                if (key.Type != typeof(bool) && ContainsScalarSubquery(key))
+                // OpenEdge requires a scalar sort key. The projection generator turns
+                // predicates into CASE expressions and preserves nullability of BIT columns.
+                if (OpenEdgeSearchCondition.IsPredicate(key) || ContainsScalarSubquery(key))
                 {
                     int position = FindPosition(projections ?? select.Projection, key);
                     if (position == 0 && canAppend)

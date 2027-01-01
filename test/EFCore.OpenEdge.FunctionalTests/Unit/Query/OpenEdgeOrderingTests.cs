@@ -9,6 +9,21 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
     /// <summary>Checks the projection shape and ordering positions in SQL passed to ODBC.</summary>
     public sealed class OpenEdgeOrderingTests
     {
+        /// <summary>OpenEdge cannot evaluate IS NOT NULL directly in an ORDER BY clause.</summary>
+        [Fact]
+        public void ProjectsPredicatesBeforeSorting()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers
+                .OrderByDescending(customer => customer.City != null)
+                .ThenBy(customer => customer.Id)
+                .Select(customer => customer.Id)
+                .ToQueryString();
+
+            Assert.Contains("CASE WHEN \"c\".\"City\" IS NOT NULL THEN 1 ELSE 0 END", sql);
+            Assert.Contains("ORDER BY 2 DESC, \"c\".\"Id\"", sql);
+        }
+
         /// <summary>Moving an aggregate to the projection must preserve direction, secondary ordering and parameter values.</summary>
         [Fact]
         public void OrdersByTrailingScalarAndReevaluatesCapturedParameters()
