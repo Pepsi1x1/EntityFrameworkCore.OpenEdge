@@ -491,16 +491,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitCase(CaseExpression expression)
         {
-            if (expression.Type == typeof(string))
+            if (expression.Type == typeof(string) || expression.ElseResult is SqlParameterExpression
+                || expression.WhenClauses.Any(clause => clause.Result is SqlParameterExpression))
             {
                 CaseWhenClause[] cases = new CaseWhenClause[expression.WhenClauses.Count];
                 for (int index = 0; index < cases.Length; index++)
                 {
                     CaseWhenClause clause = expression.WhenClauses[index];
-                    cases[index] = new CaseWhenClause(clause.Test, PreserveStringLength(clause.Result));
+                    cases[index] = new CaseWhenClause(clause.Test, PrepareCaseResult(clause.Result));
                 }
 
-                SqlExpression? fallback = expression.ElseResult == null ? null : PreserveStringLength(expression.ElseResult);
+                SqlExpression? fallback = expression.ElseResult == null ? null : PrepareCaseResult(expression.ElseResult);
                 expression = expression.Update(expression.Operand, cases, fallback);
             }
 
@@ -510,6 +511,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             this._insideCase = previous;
             return visited;
         }
+
+        // A CASE used in a predicate can have only bound values in THEN and
+        // ELSE. Supply each marker's store type without embedding its value.
+        private static SqlExpression PrepareCaseResult(SqlExpression value)
+            => value is SqlParameterExpression { TypeMapping: { } mapping }
+                ? new SqlUnaryExpression(ExpressionType.Convert, value, value.Type, mapping)
+                : PreserveStringLength(value);
 
         private static SqlExpression PreserveStringLength(SqlExpression expression)
         {
@@ -566,7 +574,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
             if (rows == null)
             {
-                base.GenerateIn(expression, negated);
+                base.GenerateIn(this.TypeBooleanParameters(expression), negated);
             }
             else
             {
@@ -582,6 +590,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             {
                 this.EndScalarPredicate();
             }
+        }
+
+        private InExpression TypeBooleanParameters(InExpression expression)
+        {
+            if (expression.Item.TypeMapping is not OpenEdgeBoolTypeMapping { Converter: null }
+                || expression.Values is not { Count: > 0 } values)
+            {
+                return expression;
+            }
+
+            // A BIT column projected through UNION ALL becomes an integer CASE.
+            // The driver cannot infer the IN marker types from that projection.
+            SqlExpression[]? typed = null;
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (values[i] is SqlParameterExpression { TypeMapping: OpenEdgeBoolTypeMapping { Converter: null } } parameter)
+                {
+                    typed ??= [.. values];
+                    typed[i] = new SqlUnaryExpression(ExpressionType.Convert, parameter, typeof(int),
+                        this._typeMappingSource.GetMapping(typeof(int)));
+                }
+            }
+
+            return typed == null ? expression : expression.Update(expression.Item, typed);
         }
 
         private static ValuesExpression? GetNullableConstantRows(InExpression expression)
