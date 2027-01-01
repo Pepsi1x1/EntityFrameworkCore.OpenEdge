@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
@@ -161,10 +162,33 @@ internal static class OpenEdgePrimitiveCollection
         return sql.Case([nonempty], zero);
     }
 
-    internal static bool IsBoundedArray(ColumnExpression column)
+    internal static (ColumnExpression Document, IReadOnlyList<PathSegment> Path)? Bind(SqlExpression source)
     {
-        if (column.TypeMapping is not { Size: > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH,
-                ElementTypeMapping: { Converter: null } element } mapping
+        if (source is ColumnExpression column && IsBoundedArray(column))
+        {
+            return (column, []);
+        }
+
+        // The outer document defines the physical bound. A nested collection
+        // has no column of its own and must retain the full path to its owner.
+        if (source is JsonScalarExpression { Json: ColumnExpression document, Path.Count: > 0,
+                TypeMapping: { } mapping } array && OpenEdgeJsonScalar.IsBounded(document)
+            && IsSupportedArray(mapping)
+            && array.Path.All(part => part.ArrayIndex is null or SqlConstantExpression or SqlParameterExpression))
+        {
+            return (document, array.Path);
+        }
+
+        return null;
+    }
+
+    internal static bool IsBoundedArray(ColumnExpression column)
+        => column.TypeMapping is { Size: > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH } mapping
+            && IsSupportedArray(mapping);
+
+    private static bool IsSupportedArray(RelationalTypeMapping mapping)
+    {
+        if (mapping.ElementTypeMapping is not { Converter: null } element
             || !string.Equals(mapping.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase))
         {
             return false;

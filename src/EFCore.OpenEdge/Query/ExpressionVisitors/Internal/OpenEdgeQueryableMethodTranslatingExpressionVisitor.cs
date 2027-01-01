@@ -119,16 +119,17 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
     protected override ShapedQueryExpression? TranslatePrimitiveCollection(
         SqlExpression sqlExpression, IProperty? property, string tableAlias)
     {
-        if (sqlExpression is not ColumnExpression { TypeMapping.ElementTypeMapping: RelationalTypeMapping mapping } column
-            || property?.GetElementType() is not { } element || !OpenEdgePrimitiveCollection.IsBoundedArray(column)
-            || this.CreatePositions(column, []) is not { } rowset)
+        if (property?.GetElementType() is not { } element
+            || sqlExpression.TypeMapping?.ElementTypeMapping is not RelationalTypeMapping mapping
+            || OpenEdgePrimitiveCollection.Bind(sqlExpression) is not { } array
+            || this.CreatePositions(array.Document, array.Path) is not { } rowset)
         {
             return base.TranslatePrimitiveCollection(sqlExpression, property, tableAlias);
         }
 
         (ShapedQueryExpression query, SelectExpression select, ColumnExpression ordinal) = rowset;
         JsonScalarExpression value = new JsonScalarExpression(
-            column, [new PathSegment(ordinal)], mapping.ClrType, mapping, element.IsNullable);
+            array.Document, [.. array.Path, new PathSegment(ordinal)], mapping.ClrType, mapping, element.IsNullable);
         ProjectionMember member = new ProjectionMember();
         select.ReplaceProjection(new Dictionary<ProjectionMember, Expression> { [member] = value });
         Type result = element.ClrType;
