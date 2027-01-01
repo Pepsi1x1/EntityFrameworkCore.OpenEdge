@@ -4,6 +4,7 @@ using EntityFrameworkCore.OpenEdge.Metadata.Conventions.Internal;
 using EntityFrameworkCore.OpenEdge.Migrations.Internal;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
+using EntityFrameworkCore.OpenEdge.Query.Internal;
 using EntityFrameworkCore.OpenEdge.Query.Sql.Internal;
 using EntityFrameworkCore.OpenEdge.Storage;
 using EntityFrameworkCore.OpenEdge.Storage.Internal;
@@ -43,6 +44,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IMigrationsSqlGenerator, OpenEdgeMigrationsSqlGenerator>()
                 .TryAdd<IHistoryRepository, OpenEdgeHistoryRepository>()
 
+                .TryAdd<IQueryCompilationContextFactory, OpenEdgeQueryCompilationContextFactory>()
                 .TryAdd<IRelationalParameterBasedSqlProcessorFactory, OpenEdgeParameterBasedSqlProcessorFactory>()
                 .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory, OpenEdgeSqlTranslatingExpressionVisitorFactory>()
                 .TryAdd<IQuerySqlGeneratorFactory, OpenEdgeSqlGeneratorFactory>()
