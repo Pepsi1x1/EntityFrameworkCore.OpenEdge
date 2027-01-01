@@ -134,6 +134,41 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.DoesNotContain("INNER JOIN", sql);
     }
 
+    /// <summary>A required key lookup can correlate an item collection without duplicating items.</summary>
+    [Fact]
+    public void JoinsUniqueOrderKeysInsideTheOptionalCollection()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Items = context.OrderItems.Where(item =>
+                customer.Orders.Select(order => order.Id).Contains(item.OrderId)).Select(item => item.Id).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain(" IN (", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Matches(@"INNER JOIN .+ ON ""\w+""\.""OrderId"" = ""\w+""\.""Id""", sql);
+        Assert.Contains("\"CustomerId\"", sql);
+    }
+
+    /// <summary>A projection which can repeat keys must retain the membership check.</summary>
+    [Fact]
+    public void DoesNotJoinOnANonUniqueMembershipKey()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Items = context.OrderItems.Where(item =>
+                customer.Orders.Select(order => order.CustomerId).Contains(item.OrderId)).Select(item => item.Id).ToList()
+        }).ToQueryString();
+
+        Assert.Contains(" IN (", sql);
+        Assert.DoesNotContain("INNER JOIN", sql);
+    }
+
     /// <summary>An inner join key captured from the parent belongs on the outer collection join.</summary>
     [Fact]
     public void PreservesEmptyCollectionsWithAParentJoinKey()

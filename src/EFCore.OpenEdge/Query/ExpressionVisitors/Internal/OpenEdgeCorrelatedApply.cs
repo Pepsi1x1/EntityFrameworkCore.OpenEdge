@@ -161,7 +161,9 @@ internal static class OpenEdgeCorrelatedApply
         List<SqlExpression> groups = [.. collection.GroupBy];
         SqlExpression? filter = null;
         SqlExpression? on = null;
-        foreach (SqlExpression term in Conjuncts(predicate))
+        (IReadOnlyList<TableExpressionBase> tablesWithLookups, IEnumerable<SqlExpression> terms) =
+            ExpandKeyLookups(predicate, sources, locals, parents, sql);
+        foreach (SqlExpression term in terms)
         {
             if (IsLocal(term, locals))
             {
@@ -205,13 +207,62 @@ internal static class OpenEdgeCorrelatedApply
 
         OpenEdgeApplyJoinColumns columns = new OpenEdgeApplyJoinColumns(alias, locals, projections);
         SqlExpression match = (SqlExpression)columns.Visit(on);
-        SelectExpression derived = collection.Update(sources, filter, groups, null, projections, [], null, null);
+        SelectExpression derived = collection.Update(tablesWithLookups, filter, groups, null, projections, [], null, null);
         TableExpressionBase[] tables = [.. select.Tables];
         tables[index] = optional ? new LeftJoinExpression(derived, match) : new InnerJoinExpression(derived, match);
         IReadOnlyList<OrderingExpression> orderings = CompleteViewOrdering(select, derived, match, sql);
         SelectExpression result = select.Update(tables, select.Predicate, select.GroupBy, select.Having,
             select.Projection, orderings, select.Offset, select.Limit);
         return lifted.Count == 0 ? result : new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(result);
+    }
+
+    private static (IReadOnlyList<TableExpressionBase>, IEnumerable<SqlExpression>) ExpandKeyLookups(SqlExpression predicate,
+        IReadOnlyList<TableExpressionBase> sources, HashSet<string> locals, HashSet<string> parents,
+        ISqlExpressionFactory sql)
+    {
+        List<SqlExpression> terms = new List<SqlExpression>();
+        foreach (SqlExpression term in Conjuncts(predicate))
+        {
+            // Positive membership in an entire primary key is a semijoin with
+            // at most one match. A null key from a conditional projection or
+            // a null item cannot match in either WHERE IN or an inner join.
+            if (term is InExpression
+                {
+                    Item: ColumnExpression item,
+                    Subquery:
+                    {
+                        Tables: [TableExpression { Table: ITable { PrimaryKey.Columns: [IColumn key] } } lookup],
+                        Projection: [{ Expression: { } projected }], Predicate: { } condition,
+                        GroupBy.Count: 0, Having: null, Limit: null, Offset: null
+                    }
+                }
+                && locals.Contains(item.TableAlias) && !parents.Contains(lookup.Alias)
+                && IsKeyProjection(projected, lookup.Alias, key.Name) && locals.Add(lookup.Alias))
+            {
+                sources = [.. sources, new InnerJoinExpression(lookup, sql.Equal(item, projected))];
+                terms.AddRange(Conjuncts(condition));
+            }
+            else
+            {
+                terms.Add(term);
+            }
+        }
+
+        return (sources, terms);
+    }
+
+    private static bool IsKeyProjection(SqlExpression projection, string alias, string key)
+    {
+        if (projection is CaseExpression
+            {
+                Operand: null, ElseResult: null or SqlConstantExpression { Value: null },
+                WhenClauses: [{ Test: { } guard, Result: { } column }]
+            } && IsLocal(guard, [alias]))
+        {
+            projection = column;
+        }
+
+        return projection is ColumnExpression value && value.TableAlias == alias && value.Name == key;
     }
 
     private static IReadOnlyList<OrderingExpression> CompleteViewOrdering(
