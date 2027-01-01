@@ -126,7 +126,7 @@ The 1.x branch is **feature-frozen**. New development happens in the 11.x line.
 
 We welcome pull requests — especially **back-ports to older EF Core branches** and **additional translator implementations**.
 
-* **Testing requirements** — The current suite covers selected provider behaviours. Contributions that add coverage from the [EF Core provider specification tests](https://learn.microsoft.com/ef/core/providers/writing-a-provider) are welcome.
+* **Testing requirements** — Run the regression tests and the relevant [EF Core specification suites](test/EFCore.OpenEdge.SpecificationTests/README.md). The specification project tracks outstanding conformance failures separately.
 * **Bug reports:** Please include a runnable repro or failing test where possible.
 
 For a deeper dive into the architecture (query / update pipelines, type mapping, etc.) browse the source under `src/EFCore.OpenEdge`.
@@ -139,13 +139,15 @@ With the .NET 11 SDK, run the type mapping and SQL translation tests without a d
 dotnet test EFCore.OpenEdge.sln -c Release --filter "FullyQualifiedName~.Unit."
 ```
 
-For the full suite, use a **disposable OpenEdge database**. The suite clears and reseeds `PUB.*_TEST_PROVIDER` tables. It also creates and drops tables, indexes and sequences. Use a database account with DDL permissions and access to the SQL catalog. Copy `test/EFCore.OpenEdge.FunctionalTests/appsettings.example.json` to `appsettings.json` in the same directory and set `ConnectionStrings:OpenEdgeConnection` to the test database's ODBC connection string.
+For the provider regression suite, use a **disposable OpenEdge database**. The suite clears and reseeds `PUB.*_TEST_PROVIDER` tables. It also creates and drops tables, indexes and sequences. Use a database account with DDL permissions and access to the SQL catalog. Copy `test/EFCore.OpenEdge.FunctionalTests/appsettings.example.json` to `appsettings.json` in the same directory and set `ConnectionStrings:OpenEdgeConnection` to the test database's ODBC connection string.
 
 ```bash
 dotnet test EFCore.OpenEdge.sln -c Release
 ```
 
 The test process must match the ODBC driver architecture. On Windows with a 32-bit driver, install the x86 .NET 11 runtime and add `--arch x86` to the command.
+
+The [EF Core 11 specification project](test/EFCore.OpenEdge.SpecificationTests/README.md) is a separate test run. It uses a fresh, local OpenEdge database and does not read the regression suite's connection string. A passing solution run alone does not establish EF Core conformance.
 
 ## License
 

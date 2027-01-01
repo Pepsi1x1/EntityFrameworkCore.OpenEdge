@@ -1,0 +1,111 @@
+using System;
+using System.Data;
+using System.Data.Odbc;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.TestUtilities;
+
+namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
+{
+    /// <summary>Uses a distinct SQL owner for each EF specification store on one disposable database.</summary>
+    public sealed class OpenEdgeTestStore : RelationalTestStore
+    {
+        private readonly OpenEdgeTestSchema schema;
+
+        internal OpenEdgeTestStore(string name, bool shared)
+            : base(name, shared, new OdbcConnection(OpenEdgeTestDatabase.GetConnectionString()))
+        {
+            // Store names can exceed the identifier limit. The hash makes short, stable owner names.
+            string identity = shared ? name : Guid.NewGuid().ToString("N");
+            byte[] bytes = Encoding.UTF8.GetBytes(identity);
+            byte[] digest = SHA256.HashData(bytes);
+            string suffix = Convert.ToHexString(digest, 0, 10);
+            this.schema = new OpenEdgeTestSchema($"EFSPEC_{suffix}");
+        }
+
+        /// <inheritdoc />
+        public override DbContextOptionsBuilder AddProviderOptions(DbContextOptionsBuilder builder)
+        {
+            if (base.UseConnectionString)
+            {
+                builder.UseOpenEdge(base.ConnectionString, this.schema.Name);
+            }
+            else
+            {
+                OdbcConnection connection = (OdbcConnection)base.Connection;
+                builder.UseOpenEdge(connection, configure: provider => provider.DefaultSchema(this.schema.Name));
+            }
+
+            if (base.Shared && RelationalOptionsExtension.Extract(builder.Options).QuerySplittingBehavior == null)
+            {
+                builder.ConfigureOpenEdge(provider => provider.UseQuerySplittingBehavior(QuerySplittingBehavior.SingleQuery));
+            }
+
+            return builder.AddInterceptors(this.schema);
+        }
+
+        /// <inheritdoc />
+        public override void OpenConnection()
+        {
+            base.OpenConnection();
+            this.schema.SelectOwner(base.Connection);
+        }
+
+        /// <inheritdoc />
+        public override async Task OpenConnectionAsync()
+        {
+            await base.OpenConnectionAsync();
+            this.schema.SelectOwner(base.Connection);
+        }
+
+        /// <inheritdoc />
+        public override async Task CleanAsync(DbContext context, bool createTables = true)
+        {
+            bool openedHere = base.ConnectionState != ConnectionState.Open;
+            if (openedHere)
+            {
+                await this.OpenConnectionAsync();
+            }
+
+            try
+            {
+                IModel model = context.GetService<IDesignTimeModel>().Model;
+                this.schema.TrackSequences(model.GetSequences());
+                this.schema.Reset((OdbcConnection)base.Connection);
+                if (createTables)
+                {
+                    IRelationalDatabaseCreator creator = context.GetService<IRelationalDatabaseCreator>();
+                    await creator.CreateTablesAsync();
+                }
+            }
+            finally
+            {
+                if (openedHere)
+                {
+                    this.CloseConnection();
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public override async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (!base.Shared && base.ConnectionState == ConnectionState.Open)
+                {
+                    this.schema.Reset((OdbcConnection)base.Connection);
+                }
+            }
+            finally
+            {
+                await base.DisposeAsync();
+            }
+        }
+    }
+}
