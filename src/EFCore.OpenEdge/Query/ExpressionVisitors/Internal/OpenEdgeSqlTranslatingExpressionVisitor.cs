@@ -20,6 +20,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             dependencies, queryCompilationContext, queryableMethodTranslatingExpressionVisitor)
     {
         private readonly ISqlExpressionFactory _sql = dependencies.SqlExpressionFactory;
+        private readonly OpenEdgeRowComparison _rows = new OpenEdgeRowComparison(queryCompilationContext, dependencies.SqlExpressionFactory);
 
         /// <inheritdoc />
         public override SqlExpression GenerateGreatest(IReadOnlyList<SqlExpression> expressions, Type resultType)
@@ -114,6 +115,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         protected override Expression VisitBinary(BinaryExpression binaryExpression)
         {
+            if (this._rows.Translate(binaryExpression, this) is { } comparison)
+            {
+                return comparison;
+            }
+
             if (binaryExpression.NodeType == ExpressionType.ArrayIndex
                 && OpenEdgeByteAccess.Translate(binaryExpression.Left, binaryExpression.Right, this, this._sql) is { } element)
             {
