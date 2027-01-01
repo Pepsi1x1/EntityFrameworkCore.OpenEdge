@@ -64,6 +64,19 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             {
                 this.CreateComputedTriggers(table, body.ToString(), builder);
             }
+
+            if (operation.Comment != null)
+            {
+                this.SetDescription(operation.Name, operation.Schema, null, operation.Comment, builder);
+            }
+
+            foreach (AddColumnOperation column in operation.Columns)
+            {
+                if (column.Comment != null)
+                {
+                    this.SetDescription(operation.Name, operation.Schema, column.Name, column.Comment, builder);
+                }
+            }
         }
 
         private static CreateTableOperation CopyTable(CreateTableOperation source)
@@ -125,18 +138,12 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
         protected override void Generate(RenameIndexOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(operation.Table);
-            ITable table = model?.GetRelationalModel().FindTable(operation.Table, operation.Schema);
-            ITableIndex index = table?.Indexes.SingleOrDefault(candidate => candidate.Name == operation.NewName)
-                ?? throw new NotSupportedException("Renaming an OpenEdge index needs its new definition in the target model. Use DropIndex and CreateIndex for a manually defined index.");
-            DropIndexOperation drop = new DropIndexOperation
-            {
-                Table = operation.Table,
-                Schema = operation.Schema,
-                Name = operation.Name
-            };
-            CreateIndexOperation create = CreateIndexOperation.CreateFrom(index);
-            this.Generate(drop, model, builder);
-            this.Generate(create, model, builder);
+            // Recreating an index would fail if it is the table's default access path.
+            string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
+            string index = this.Sql.DelimitIdentifier(operation.Name);
+            string name = this.Sql.DelimitIdentifier(operation.NewName);
+            builder.Append($"ALTER TABLE {table} RENAME INDEX {index} TO {name}");
+            base.EndStatement(builder);
         }
 
         protected override void Generate(DropIndexOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
@@ -174,6 +181,39 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             base.EndStatement(builder);
         }
 
+        protected override void Generate(AlterTableOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            if (operation.Comment != operation.OldTable.Comment)
+            {
+                this.SetDescription(operation.Name, operation.Schema, null, operation.Comment, builder);
+            }
+        }
+
+        protected override void Generate(AddColumnOperation operation, IModel model, MigrationCommandListBuilder builder, bool terminate = true)
+        {
+            base.Generate(operation, model, builder, terminate);
+            if (operation.Comment != null)
+            {
+                this.SetDescription(operation.Table, operation.Schema, operation.Name, operation.Comment, builder);
+            }
+        }
+
+        private void SetDescription(string name, string schema, string column, string comment, MigrationCommandListBuilder builder)
+        {
+            // Both tables and fields store their comments as ABL descriptions. An empty value clears the attribute.
+            string table = this.Sql.DelimitIdentifier(name, schema);
+            builder.Append($"ALTER TABLE {table}");
+            if (column != null)
+            {
+                builder.Append(" ALTER COLUMN ").Append(this.Sql.DelimitIdentifier(column));
+            }
+
+            RelationalTypeMapping mapping = base.Dependencies.TypeMappingSource.GetMapping(typeof(string));
+            string literal = mapping.GenerateSqlLiteral(comment ?? string.Empty);
+            builder.Append(" SET PRO_DESCRIPTION ").Append(literal);
+            base.EndStatement(builder);
+        }
+
         protected override void Generate(AlterColumnOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
             ColumnOperation previous = operation.OldColumn;
@@ -191,16 +231,23 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             {
                 RelationalTypeMapping oldMapping = base.Dependencies.TypeMappingSource.FindMapping(oldType);
                 RelationalTypeMapping newMapping = base.Dependencies.TypeMappingSource.FindMapping(currentType);
-                string type = newMapping?.StoreTypeNameBase.ToUpperInvariant();
-                if (type is not ("VARCHAR" or "CHAR" or "VARBINARY" or "BINARY")
-                    || !string.Equals(oldMapping?.StoreTypeNameBase, type, StringComparison.OrdinalIgnoreCase)
-                    || oldMapping.Size is not int oldSize || newMapping.Size is not int size || size < oldSize)
+                string oldName = oldMapping?.StoreTypeNameBase.ToUpperInvariant();
+                string newName = newMapping?.StoreTypeNameBase.ToUpperInvariant();
+                if (oldName is "INTEGER" or "INT" && newName == "BIGINT")
                 {
-                    throw new NotSupportedException("Only widening a character or binary column is supported. Convert data explicitly before changing a type or reducing its width.");
+                    builder.Append(prefix).Append(" SET PRO_DATA_TYPE BIGINT");
+                }
+                else if (newName is "VARCHAR" or "CHAR" or "VARBINARY" or "BINARY"
+                    && oldName == newName && oldMapping.Size is int oldSize && newMapping.Size is int size && size >= oldSize)
+                {
+                    string width = size.ToString(CultureInfo.InvariantCulture);
+                    builder.Append(prefix).Append(" SET PRO_SQL_WIDTH ").Append(width);
+                }
+                else
+                {
+                    throw new NotSupportedException("OpenEdge can widen INTEGER to BIGINT and extend character or binary columns. Other type changes require an explicit data migration.");
                 }
 
-                string width = size.ToString(CultureInfo.InvariantCulture);
-                builder.Append(prefix).Append(" SET PRO_SQL_WIDTH ").Append(width);
                 base.EndStatement(builder);
             }
 
@@ -224,6 +271,11 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 }
 
                 base.EndStatement(builder);
+            }
+
+            if (operation.Comment != previous.Comment)
+            {
+                this.SetDescription(operation.Table, operation.Schema, operation.Name, operation.Comment, builder);
             }
         }
 

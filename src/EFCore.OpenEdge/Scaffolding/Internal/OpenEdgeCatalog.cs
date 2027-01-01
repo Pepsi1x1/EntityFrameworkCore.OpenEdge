@@ -137,7 +137,10 @@ namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
         private static string GetStoreType(string dataType, int width, int scale)
             => dataType switch
             {
-                "character" or "varchar" or "binary" or "varbinary" when width > 0 => $"{dataType}({width})",
+                // Match the code-first mapping so a scaffolded string retains its fixed-length facet.
+                "character" when width > 0 => $"CHAR({width})",
+                "varchar" when width > 0 => $"VARCHAR({width})",
+                "binary" or "varbinary" when width > 0 => $"{dataType}({width})",
                 "numeric" or "decimal" when width > 0 => $"decimal({width},{scale})",
                 "lvarchar" => width > 0 ? $"clob({width})" : "clob",
                 "lvarbinary" => width > 0 ? $"blob({width})" : "blob",

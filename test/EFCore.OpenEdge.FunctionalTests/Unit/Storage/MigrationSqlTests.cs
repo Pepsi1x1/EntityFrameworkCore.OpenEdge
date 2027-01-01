@@ -38,6 +38,56 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
                 Migration.InitialDatabase, InitialOpenEdgeMigration.ID, MigrationsSqlGenerationOptions.Idempotent));
         }
 
+        /// <summary>Comments are separate DDL statements and use SQL literal escaping even across line breaks.</summary>
+        [Fact]
+        public void CreatesAndClearsDescriptions()
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.CreateTable(
+                name: "Items", schema: "PUB", comment: "Owner's list",
+                columns: table => new { Id = table.Column<int>(comment: "First\r\nSecond") });
+            migration.AlterTable("Items", schema: "PUB", oldComment: "Owner's list");
+            migration.AlterColumn<int>("Id", "Items", schema: "PUB", oldClrType: typeof(int), oldComment: "First\r\nSecond");
+
+            Assert.Collection(generator.Generate(migration.Operations),
+                command => Assert.StartsWith("CREATE TABLE \"PUB\".\"Items\"", command.CommandText),
+                command => Assert.Equal("ALTER TABLE \"PUB\".\"Items\" SET PRO_DESCRIPTION 'Owner''s list'", command.CommandText),
+                command => Assert.Equal("ALTER TABLE \"PUB\".\"Items\" ALTER COLUMN \"Id\" SET PRO_DESCRIPTION 'First\r\nSecond'", command.CommandText),
+                command => Assert.Equal("ALTER TABLE \"PUB\".\"Items\" SET PRO_DESCRIPTION ''", command.CommandText),
+                command => Assert.Equal("ALTER TABLE \"PUB\".\"Items\" ALTER COLUMN \"Id\" SET PRO_DESCRIPTION ''", command.CommandText));
+        }
+
+        /// <summary>Native index renames preserve the default index and do not need a target model.</summary>
+        [Fact]
+        public void RenamesIndexInPlace()
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.RenameIndex("OldIndex", "NewIndex", table: "Items", schema: "PUB");
+
+            MigrationCommand command = Assert.Single(generator.Generate(migration.Operations));
+            Assert.Equal("ALTER TABLE \"PUB\".\"Items\" RENAME INDEX \"OldIndex\" TO \"NewIndex\"", command.CommandText);
+        }
+
+        /// <summary>INTEGER can grow to BIGINT in place while narrowing needs explicit data migration.</summary>
+        [Fact]
+        public void WidensIntegerInPlace()
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.AlterColumn<long>("Id", "Items", schema: "PUB", oldClrType: typeof(int));
+            MigrationCommand command = Assert.Single(generator.Generate(migration.Operations));
+            Assert.Equal("ALTER TABLE \"PUB\".\"Items\" ALTER COLUMN \"Id\" SET PRO_DATA_TYPE BIGINT", command.CommandText);
+
+            MigrationBuilder reverse = new MigrationBuilder(context.Database.ProviderName);
+            reverse.AlterColumn<int>("Id", "Items", schema: "PUB", oldClrType: typeof(long));
+            Assert.Throws<NotSupportedException>(() => generator.Generate(reverse.Operations));
+        }
+
         /// <summary>Rejects destructive conversions and bounds that cannot produce the requested first value.</summary>
         [Fact]
         public void RejectsUnsafeSchemaChanges()

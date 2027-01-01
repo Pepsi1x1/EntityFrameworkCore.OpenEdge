@@ -191,7 +191,9 @@ Start the physical database and its SQL broker with the OpenEdge administration 
 * For a versioned schema, add EF migrations and call `await context.Database.MigrateAsync()` or use `dotnet ef database update`. The provider manages the history table and locks it during migrations.
 * For a reviewed deployment, generate a script between specific migration versions. Run the script with autocommit disabled in a client that supports `COMMIT`. Conditional DDL scripts (`--idempotent`) are unsupported.
 
-Migrations can create and drop tables, indexes and sequences, rename tables and columns, change nullability and defaults, widen character and binary columns, adjust sequences, and apply seed data. Renaming an index recreates it from the target model. Review changes to a table's first index, which OpenEdge protects against removal. Type conversions, narrower columns and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
+Migrations can create and drop tables, indexes and sequences, adjust sequences, and apply seed data. OpenEdge renames tables, columns and indexes in place. Table and column comments use the OpenEdge `PRO_DESCRIPTION` attribute. Migrations can also change nullability and defaults, widen character and binary columns, and promote `INTEGER` columns to `BIGINT` in place.
+
+OpenEdge protects a table's default index against removal. Review changes that drop an index or its owning constraint. Narrowing columns, other type conversions and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
 
 ### OpenEdge considerations
 

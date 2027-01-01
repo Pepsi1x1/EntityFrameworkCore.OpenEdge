@@ -47,7 +47,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
             Assert.Equal("date", orders.Columns[2].StoreType);
             Assert.Equal("decimal(10,2)", orders.Columns[3].StoreType);
             Assert.False(orders.Columns[3].IsNullable);
-            Assert.Equal("character(50)", orders.Columns[4].StoreType);
+            Assert.Equal("CHAR(50)", orders.Columns[4].StoreType);
             Assert.True(orders.Columns[4].IsNullable);
             Assert.Equal("bit", customers.Columns[^1].StoreType);
 
