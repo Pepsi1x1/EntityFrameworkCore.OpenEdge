@@ -67,6 +67,27 @@ public sealed class OpenEdgeApplyJoinTests
 
         Assert.DoesNotContain("\"oe_position\"", sql);
         Assert.Matches("\"CustomerId\" <> \"\\w+\"[.]\"Id\"", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("FETCH FIRST 2 ROWS ONLY", sql);
+        Assert.DoesNotContain("IS NOT NULL", sql);
+    }
+
+    /// <summary>An inner collection must exclude an unmatched parent after limiting each child's key set.</summary>
+    [Fact]
+    public void FiltersOutUnmatchedParentsAfterPagingAnExclusion()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = (from customer in context.Customers
+                      from order in context.Orders.Where(order => order.CustomerId != customer.Id)
+                          .OrderByDescending(order => order.Id).Take(3)
+                      select new { Customer = customer.Id, Order = order.Id }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Matches("\"Id\" IN \\(\\s*SELECT", sql);
+        Assert.Matches("\"Id\" DESC\\s+FETCH FIRST 3 ROWS ONLY", sql);
+        Assert.Matches("WHERE \"\\w+\"[.]\"Id\" IS NOT NULL", sql);
     }
 
     private static ECommerceTestContext CreateContext()

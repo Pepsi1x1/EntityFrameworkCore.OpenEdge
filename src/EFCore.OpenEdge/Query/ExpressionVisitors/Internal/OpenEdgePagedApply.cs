@@ -23,6 +23,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
             SelectExpression independent = RewriteIndependentSources(select, sql);
+            independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
             if (select.Tables is not [SelectExpression owner, CrossApplyExpression or InnerJoinExpression, ..]
                 || rewritten.Tables[1] is not (InnerJoinExpression or CrossJoinExpression)
@@ -61,6 +62,33 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             // Do not introduce tie-breakers that were absent from the root query.
             return key.Columns.All(keyColumn => parent.Orderings.Any(order => order.Expression is ColumnExpression column
                 && column.TableAlias == table.Alias && column.Name == keyColumn.Name));
+        }
+
+        private static SelectExpression RewriteFilteredPages(SelectExpression select, ISqlExpressionFactory sql)
+        {
+            if (select.Tables.Count == 0 || select.Tables[0].Alias is not { } parent)
+            {
+                return select;
+            }
+
+            for (int index = 1; index < select.Tables.Count; index++)
+            {
+                if (select.Tables[index] is CrossApplyExpression or OuterApplyExpression
+                    && select.Tables[index] is JoinExpressionBase
+                    {
+                        Table: SelectExpression
+                        {
+                            IsDistinct: false, GroupBy.Count: 0, Having: null,
+                            Limit: SqlConstantExpression { Value: int and >= 0 },
+                            Offset: null or SqlConstantExpression { Value: int and >= 0 }
+                        } page
+                    } && IsLocal(page, page, null, parent))
+                {
+                    select = OpenEdgeFilteredPage.Rewrite(select, page, parent, index, sql);
+                }
+            }
+
+            return select;
         }
 
         private static SelectExpression RewriteChildPage(
