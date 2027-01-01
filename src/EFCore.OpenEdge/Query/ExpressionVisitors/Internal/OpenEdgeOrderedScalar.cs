@@ -13,6 +13,50 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
     /// <summary>Resolves first-child sort keys without a nested correlated FETCH inside a derived page.</summary>
     internal static class OpenEdgeOrderedScalar
     {
+        internal static SqlExpression RewriteJoin(SqlExpression predicate, ISqlExpressionFactory sql)
+        {
+            if (predicate is not SqlBinaryExpression binary)
+            {
+                return predicate;
+            }
+
+            if (binary.OperatorType == ExpressionType.AndAlso)
+            {
+                return binary.Update(RewriteJoin(binary.Left, sql), RewriteJoin(binary.Right, sql));
+            }
+
+            return binary.OperatorType == ExpressionType.Equal
+                ? binary.Update(FirstKey(binary.Left, sql), FirstKey(binary.Right, sql))
+                : predicate;
+        }
+
+        internal static SqlExpression FirstKey(SqlExpression operand, ISqlExpressionFactory sql)
+        {
+            // OpenEdge rejects a correlated FETCH in ON. When the result is the
+            // leading sort key itself the extremum is equivalent, including ties
+            // and the NULL returned by a scalar subquery with no rows. MIN ignores
+            // NULL, so nullable keys must keep their original ordering.
+            if (operand is not ScalarSubqueryExpression scalar
+                || scalar.Subquery is not
+                {
+                    Projection: [ProjectionExpression { Expression: ColumnExpression { IsNullable: false } key } projection],
+                    Orderings: [OrderingExpression first, ..],
+                    Limit: SqlConstantExpression { Value: 1 }, Offset: null, GroupBy.Count: 0,
+                    IsDistinct: false, Having: null
+                } query
+                || !key.Equals(first.Expression)
+                || key.Type != typeof(int) && key.Type != typeof(long) && key.Type != typeof(short))
+            {
+                return operand;
+            }
+
+            string function = first.IsAscending ? "MIN" : "MAX";
+            SqlExpression value = sql.Function(function, [key], true, [false], key.Type, key.TypeMapping);
+            SelectExpression aggregate = query.Update(
+                query.Tables, query.Predicate, [], null, [projection.Update(value)], [], null, null);
+            return scalar.Update(aggregate);
+        }
+
         internal static SelectExpression Rewrite(
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {

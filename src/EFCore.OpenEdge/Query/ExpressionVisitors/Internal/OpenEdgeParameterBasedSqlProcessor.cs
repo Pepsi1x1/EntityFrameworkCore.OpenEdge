@@ -135,13 +135,16 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 {
                     SelectExpression select => this.ProcessSelect(select),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
+                    ExistsExpression { Subquery.GroupBy.Count: > 0 } exists => OpenEdgeGroupedExists.Rewrite(exists, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
                     UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
-                    PredicateJoinExpressionBase join => join.Update(join.Table, this.AsPredicate(join.JoinPredicate)),
+                    PredicateJoinExpressionBase join => join.Update(
+                        join.Table, OpenEdgeOrderedScalar.RewriteJoin(this.AsPredicate(join.JoinPredicate), sql)),
                     SqlBinaryExpression binary => this.ProcessBinary(binary),
                     SqlUnaryExpression { OperatorType: ExpressionType.Not } unary
                         when unary.Type == typeof(bool) => this.ProcessNegation(unary),
                     CaseExpression conditional => this.ProcessCase(conditional),
+                    SqlFunctionExpression { IsBuiltIn: true, Name: "AVG" } average => OpenEdgeAverage.Rewrite(average, sql, mappings),
                     SqlFunctionExpression { IsBuiltIn: true, Name: "COALESCE", Arguments: { } arguments } function
                         when function.Type == typeof(bool) => this.ProcessBooleanCoalesce(function, arguments),
                     _ => visited
@@ -153,6 +156,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeJsonGrouping.Rewrite(select, sql, mappings);
                 select = OpenEdgeOrderedScalar.Rewrite(select, sql, mappings);
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
+                select = OpenEdgeNestedAggregate.Rewrite(select, sql);
+                select = OpenEdgeGroupedKey.Rewrite(select);
                 foreach (ProjectionExpression projection in select.Projection)
                 {
                     if (projection.Alias.Length > OpenEdgeIdentifier.MAX_LENGTH)
