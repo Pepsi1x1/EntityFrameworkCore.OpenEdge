@@ -47,11 +47,16 @@ internal sealed class OpenEdgeGeometryTypeMapping<TGeometry> : RelationalGeometr
         // RelationalGeometryTypeMapping creates parameters itself. Set the binary
         // binding even for DBNull so ODBC never infers character data.
         parameter.DbType = System.Data.DbType.Binary;
+        if (parameter.Value is byte[] bytes)
+        {
+            this.ValidateLength(bytes);
+        }
     }
 
     protected override string GenerateNonNullSqlLiteral(object value)
     {
         byte[] bytes = OpenEdgeGeometryBinary.Write((Geometry)value);
+        this.ValidateLength(bytes);
         string hex = Convert.ToHexString(bytes);
         return $"x'{hex}'";
     }
@@ -63,5 +68,13 @@ internal sealed class OpenEdgeGeometryTypeMapping<TGeometry> : RelationalGeometr
         ConstantExpression binary = Expression.Constant(bytes);
         Type geometryType = value.GetType();
         return Expression.Call(typeof(OpenEdgeGeometryBinary), nameof(OpenEdgeGeometryBinary.Read), [geometryType], binary);
+    }
+
+    private void ValidateLength(byte[] bytes)
+    {
+        if (base.Size is int size && bytes.Length > size)
+        {
+            throw new InvalidOperationException($"The geometry requires {bytes.Length} EWKB bytes but the column allows {size}.");
+        }
     }
 }

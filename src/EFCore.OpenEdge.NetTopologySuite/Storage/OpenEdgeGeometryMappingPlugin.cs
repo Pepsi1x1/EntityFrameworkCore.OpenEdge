@@ -7,6 +7,8 @@ namespace EntityFrameworkCore.OpenEdge.NetTopologySuite.Storage;
 
 internal sealed class OpenEdgeGeometryMappingPlugin : IRelationalTypeMappingSourcePlugin
 {
+    private const int MAX_VARBINARY_LENGTH = 31995;
+
     private static readonly Dictionary<Type, RelationalTypeMapping> Mappings = new Dictionary<Type, RelationalTypeMapping>
     {
         [typeof(Geometry)] = new OpenEdgeGeometryTypeMapping<Geometry>(),
@@ -29,16 +31,30 @@ internal sealed class OpenEdgeGeometryMappingPlugin : IRelationalTypeMappingSour
 
         if (mappingInfo.IsKeyOrIndex)
         {
-            throw new NotSupportedException("OpenEdge cannot use a geometry BLOB as a key or index column.");
+            throw new NotSupportedException("OpenEdge does not support geometry keys or indexes.");
         }
 
+        RelationalTypeMapping mapping = GetMapping(type);
         string? storeType = mappingInfo.StoreTypeNameBase;
+        if (string.Equals(storeType, "varbinary", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(storeType, "binary varying", StringComparison.OrdinalIgnoreCase)
+            || (storeType == null && mappingInfo.Size is > 0 and <= MAX_VARBINARY_LENGTH))
+        {
+            if (mappingInfo.Size is not int size || size is < 1 or > MAX_VARBINARY_LENGTH)
+            {
+                throw new NotSupportedException($"OpenEdge VARBINARY geometry columns require a width of 1 to {MAX_VARBINARY_LENGTH} bytes.");
+            }
+
+            RelationalTypeMapping bounded = mapping.WithStoreTypeAndSize("varbinary", size);
+            return bounded.Clone(mappingInfo, storeTypePostfix: StoreTypePostfix.Size);
+        }
+
         if (storeType != null && !string.Equals(storeType, "blob", StringComparison.OrdinalIgnoreCase))
         {
-            throw new NotSupportedException($"OpenEdge stores geometries in BLOB columns. Unsupported column type '{storeType}'.");
+            throw new NotSupportedException($"OpenEdge stores geometries in BLOB or VARBINARY columns. Unsupported column type '{storeType}'.");
         }
 
-        return GetMapping(type);
+        return mapping;
     }
 
     internal static RelationalTypeMapping GetMapping(Type type)

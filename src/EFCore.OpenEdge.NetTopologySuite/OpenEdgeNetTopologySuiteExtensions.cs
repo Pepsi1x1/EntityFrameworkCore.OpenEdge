@@ -1,7 +1,9 @@
 using System;
 using EntityFrameworkCore.OpenEdge.NetTopologySuite.Infrastructure;
+using EntityFrameworkCore.OpenEdge.NetTopologySuite.Query;
 using EntityFrameworkCore.OpenEdge.NetTopologySuite.Storage;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,12 +25,14 @@ public static class OpenEdgeNetTopologySuiteExtensions
         return optionsBuilder;
     }
 
-    /// <summary>Adds the geometry mapping to an externally managed EF internal service provider.</summary>
+    /// <summary>Adds geometry mappings and projection null handling to an externally managed EF service provider.</summary>
     public static IServiceCollection AddEntityFrameworkOpenEdgeNetTopologySuite(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceDescriptor plugin = ServiceDescriptor.Singleton<IRelationalTypeMappingSourcePlugin, OpenEdgeGeometryMappingPlugin>();
         services.TryAddEnumerable(plugin);
+        ServiceDescriptor interceptor = ServiceDescriptor.Singleton<IInterceptor, OpenEdgeGeometryQueryInterceptor>();
+        services.TryAddEnumerable(interceptor);
         return services;
     }
 }

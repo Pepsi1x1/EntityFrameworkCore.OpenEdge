@@ -67,6 +67,30 @@ public sealed class OpenEdgeGeometryMappingTests
         Assert.Same(DBNull.Value, parameter.Value);
     }
 
+    /// <summary>VARBINARY uses the same EWKB format and enforces its width before calling the driver.</summary>
+    [Fact]
+    public void BoundedGeometryChecksParametersAndLiterals()
+    {
+        using DbContext context = CreateContext();
+        IRelationalTypeMappingSource mappings = context.GetService<IRelationalTypeMappingSource>();
+        RelationalTypeMapping bounded = mappings.FindMapping(typeof(Point), "varbinary(256)");
+        RelationalTypeMapping narrow = mappings.FindMapping(typeof(Point), "varbinary(8)");
+        using OdbcCommand command = new OdbcCommand();
+        Point point = new Point(1, 2, 3);
+
+        DbParameter parameter = bounded.CreateParameter(command, "point", point);
+
+        Assert.Equal("varbinary(256)", bounded.StoreType);
+        Assert.Equal(256, bounded.Size);
+        Assert.Equal(DbType.Binary, parameter.DbType);
+        byte[] bytes = Assert.IsType<byte[]>(parameter.Value);
+        Point restored = MaterializePoint(bounded, bytes);
+        AssertPoint(point, restored);
+        Assert.Throws<InvalidOperationException>(() => narrow.CreateParameter(command, "point", point));
+        Assert.Throws<InvalidOperationException>(() => narrow.GenerateSqlLiteral(point));
+        Assert.Throws<NotSupportedException>(() => mappings.FindMapping(typeof(Point), "varbinary(31996)"));
+    }
+
     /// <summary>Ensures M-only coordinates stay distinct from Z-only coordinates in storage.</summary>
     [Fact]
     public void CollectionMembersRetainDifferentOrdinates()
