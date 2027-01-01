@@ -1,4 +1,6 @@
 using System;
+using System.Data;
+using System.Data.Odbc;
 using System.Threading.Tasks;
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +25,22 @@ public sealed class OpenEdgeMigrationsFixture : MigrationsTestBase<OpenEdgeMigra
     /// <inheritdoc />
     public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
         => base.AddOptions(builder).AddInterceptors(this.sequences);
+
+    /// <inheritdoc />
+    protected override async Task CleanAsync(DbContext context)
+    {
+        await base.CleanAsync(context);
+
+        // EF invokes this callback before the store resets its schema. Open
+        // the shared connection here so cleanup will not close it and leave
+        // an idle ODBC session while the next connection performs DDL.
+        RelationalTestStore store = (RelationalTestStore)base.TestStore;
+        if (store.ConnectionState != ConnectionState.Open)
+        {
+            OdbcConnection.ReleaseObjectPool();
+            await store.OpenConnectionAsync();
+        }
+    }
 
     /// <inheritdoc />
     public override async ValueTask DisposeAsync()
