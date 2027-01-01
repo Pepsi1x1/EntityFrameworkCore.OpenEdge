@@ -140,7 +140,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
-                    ScalarSubqueryExpression scalar => OpenEdgeOrderedScalar.RewriteIndex(scalar, sql, mappings),
+                    ScalarSubqueryExpression scalar => this.ProcessScalar(scalar),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     ExistsExpression { Subquery.GroupBy.Count: > 0 } exists => OpenEdgeGroupedExists.Rewrite(exists, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
@@ -156,6 +156,34 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                         when function.Type == typeof(bool) => this.ProcessBooleanCoalesce(function, arguments),
                     _ => visited
                 };
+            }
+
+            private SqlExpression ProcessScalar(ScalarSubqueryExpression scalar)
+            {
+                if (!this._inProjection || scalar.Subquery is not
+                    {
+                        Predicate: not null, GroupBy.Count: 0, Having: null, Offset: null, Limit: null,
+                        Projection: [{ Expression: SqlFunctionExpression { IsBuiltIn: true } aggregate }]
+                    })
+                {
+                    return OpenEdgeOrderedScalar.RewriteIndex(scalar, sql, mappings);
+                }
+
+                // OpenEdge may return no row for a correlated aggregate when the
+                // parent is missing. A default inside the aggregate cannot run in
+                // that case. Preserve only the count or EF's explicit SUM default.
+                if (aggregate.Name == "COUNT")
+                {
+                    SqlExpression zero = scalar.Type == typeof(long)
+                        ? sql.Constant(0L, scalar.TypeMapping)
+                        : sql.Constant(0, scalar.TypeMapping);
+                    return sql.Coalesce(scalar, zero);
+                }
+
+                return aggregate is { Name: "COALESCE",
+                    Arguments: [SqlFunctionExpression { Name: "SUM", IsBuiltIn: true }, SqlConstantExpression fallback] }
+                    ? sql.Coalesce(scalar, fallback)
+                    : scalar;
             }
 
             private SelectExpression ProcessSelect(SelectExpression select)

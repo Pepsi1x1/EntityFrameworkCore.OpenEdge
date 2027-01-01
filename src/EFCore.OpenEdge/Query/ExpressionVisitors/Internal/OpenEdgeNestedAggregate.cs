@@ -22,6 +22,11 @@ internal static class OpenEdgeNestedAggregate
             return RewriteOrdering(select, sql);
         }
 
+        if (select.Tables.Count > 1)
+        {
+            return RewriteJoinedCount(select, sql);
+        }
+
         // Start at the outer aggregate. A correlated scalar visited earlier by the
         // postprocessor still needs its filter for the parent's grouping keys.
         if (!IsScalarAggregate(select) || select.Tables[0].Alias is not { } alias
@@ -36,6 +41,41 @@ internal static class OpenEdgeNestedAggregate
         SqlExpression result = (SqlExpression)ReplacingExpressionVisitor.Replace(argument, lifted.Value, projection.Expression);
         return select.Update([select.Tables[0], lifted.Join], select.Predicate, [], null,
             [projection.Update(result)], [], null, null);
+    }
+
+    private static SelectExpression RewriteJoinedCount(SelectExpression select, ISqlExpressionFactory sql)
+    {
+        if (select.Tables[0].Alias is not { } parent || select.IsDistinct || select.GroupBy.Count != 0
+            || select.Having != null || select.Limit != null || select.Offset != null)
+        {
+            return select;
+        }
+
+        // OpenEdge can null out a count on the principal when an unrelated
+        // joined row is missing. Group the children by their correlation key
+        // before joining so each principal still sees its actual count.
+        for (int i = 0; i < select.Projection.Count; i++)
+        {
+            if (select.Projection[i].Expression is not SqlFunctionExpression
+                {
+                    IsBuiltIn: true, Name: "COALESCE",
+                    Arguments: [ScalarSubqueryExpression { Subquery.Projection:
+                        [{ Expression: SqlFunctionExpression { Name: "COUNT", IsBuiltIn: true } }] } scalar,
+                        SqlConstantExpression { Value: 0 or 0L }]
+                }
+                || Lift(scalar, parent, sql) is not { Join: LeftJoinExpression join } lifted
+                || select.Tables.OfType<JoinExpressionBase>().Any(existing =>
+                    string.Equals(existing.Table.Alias, join.Table.Alias, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            ProjectionExpression[] projections = [.. select.Projection];
+            projections[i] = projections[i].Update(lifted.Value);
+            return select.Update([.. select.Tables, join], select.Predicate, [], null, projections, [], null, null);
+        }
+
+        return select;
     }
 
     private static SelectExpression RewriteOrdering(SelectExpression select, ISqlExpressionFactory sql)

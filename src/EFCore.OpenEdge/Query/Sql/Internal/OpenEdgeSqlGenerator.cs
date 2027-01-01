@@ -208,7 +208,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
         {
-            if (OpenEdgeSearchCondition.RequiresScalarProjection(sqlFunctionExpression))
+            if (this._projectionSource == null && OpenEdgeSearchCondition.RequiresScalarProjection(sqlFunctionExpression))
             {
                 // Directly filtering on COALESCE over a correlated scalar subquery can
                 // discard an empty result before the fallback runs (or fail in opt_mvrs).
@@ -287,6 +287,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             }
 
             return base.Visit(expression.Json);
+        }
+
+        protected override Expression VisitSelect(SelectExpression selectExpression)
+        {
+            // A scalar subquery has its own projection and filter scopes. Its
+            // WHERE clause cannot inherit the enclosing SELECT list's fallback.
+            SelectExpression? previous = this._projectionSource;
+            this._projectionSource = null;
+            Expression result = base.VisitSelect(selectExpression);
+            this._projectionSource = previous;
+            return result;
         }
 
         protected override void GenerateProjection(SelectExpression selectExpression)
