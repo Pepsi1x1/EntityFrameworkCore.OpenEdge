@@ -20,6 +20,14 @@ internal static class OpenEdgeJsonOrdinals
     {
         for (int index = 1; index < select.Tables.Count; index++)
         {
+            if (select.Tables[index] is OuterApplyExpression { Table: SelectExpression { Tables.Count: 2 } pair }
+                && OpenEdgeJsonNestedOrdinals.Lift(select, index, pair, sql) is { } nested)
+            {
+                select = nested;
+                index++;
+                continue;
+            }
+
             if (select.Tables[index] is not (CrossApplyExpression or OuterApplyExpression)
                 || select.Tables[index] is not JoinExpressionBase
                 {
