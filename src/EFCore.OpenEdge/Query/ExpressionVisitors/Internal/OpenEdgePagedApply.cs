@@ -19,12 +19,28 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         internal static SelectExpression Rewrite(
             SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
-            // EF can leave an APPLY when a second collection join sits between
-            // the parent and the correlated Skip/Take. Only lift this specific shape.
-            if (select.Tables is not [TableExpression parent, OuterApplyExpression { Table: SelectExpression include }]
-                || include.Alias == null || include.Offset != null || include.Limit != null || include.Orderings.Count != 0
-                || include.Tables is not [SelectExpression page, LeftJoinExpression, ..]
-                || page.Alias == null || page.Predicate == null || page.Orderings.Count == 0
+            if (select.Tables is not [TableExpressionBase parent, OuterApplyExpression { Table: SelectExpression include }]
+                || parent is not (TableExpression or SelectExpression) || parent.Alias is not string parentAlias
+                || include.Alias == null || string.Equals(include.Alias, parentAlias, StringComparison.OrdinalIgnoreCase))
+            {
+                return select;
+            }
+
+            // A second navigation can expand the page with a reference or a collection.
+            // Otherwise the APPLY operand is itself the ordered page.
+            SelectExpression page = include;
+            if (include is { Offset: null, Limit: null })
+            {
+                if (include.Orderings.Count != 0
+                    || include.Tables is not [SelectExpression nested, InnerJoinExpression or LeftJoinExpression, ..])
+                {
+                    return select;
+                }
+
+                page = nested;
+            }
+
+            if (page.Alias == null || page.Predicate == null || page.Orderings.Count == 0
                 || page.Tables is not [TableExpression, ..]
                 || page is { Offset: null, Limit: null }
                 || page.Offset is not (null or SqlConstantExpression { Value: int and >= 0 })
@@ -34,8 +50,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             }
 
             List<(ColumnExpression Outer, ColumnExpression Inner)> keys = new List<(ColumnExpression, ColumnExpression)>();
-            SqlExpression? filter = ExtractKeys(page.Predicate, parent.Alias, keys, sql);
-            if (keys.Count == 0 || !IsLocal(include, page, filter, parent.Alias))
+            SqlExpression? filter = ExtractKeys(page.Predicate, parentAlias, keys, sql);
+            if (keys.Count == 0 || !IsLocal(include, page, filter, parentAlias))
             {
                 return select;
             }
@@ -44,8 +60,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             List<SqlExpression> partitions = new List<SqlExpression>();
             foreach ((ColumnExpression outer, ColumnExpression inner) in keys)
             {
-                ColumnExpression? innerKey = ProjectedColumn(page, inner);
-                ColumnExpression? includeKey = innerKey == null ? null : ProjectedColumn(include, innerKey);
+                if (parent is SelectExpression derived && !ProjectsKey(derived, outer.Name))
+                {
+                    return select;
+                }
+
+                ColumnExpression? includeKey = ProjectedColumn(page, inner);
+                if (includeKey != null && !ReferenceEquals(page, include))
+                {
+                    includeKey = ProjectedColumn(include, includeKey);
+                }
+
                 if (includeKey == null)
                 {
                     return select;
@@ -64,12 +89,36 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             // The page must be selected at the original depth. Ranking after the
             // collection join would count repeated children and drop related rows.
-            TableExpressionBase[] tables = [.. include.Tables];
-            tables[0] = window;
-            SelectExpression joined = include.Update(tables, include.Predicate, [], null, include.Projection, [], null, null);
+            SelectExpression joined = window;
+            if (!ReferenceEquals(page, include))
+            {
+                TableExpressionBase[] tables = [.. include.Tables];
+                tables[0] = window;
+                joined = include.Update(tables, include.Predicate, [], null, include.Projection, [], null, null);
+            }
+
             LeftJoinExpression left = new LeftJoinExpression(joined, join);
             return select.Update([parent, left], select.Predicate, select.GroupBy, select.Having,
                 select.Projection, select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static bool ProjectsKey(SelectExpression parent, string name)
+        {
+            bool found = false;
+            foreach (ProjectionExpression projection in parent.Projection)
+            {
+                if (string.Equals(projection.Alias, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (found || projection.Alias != name)
+                    {
+                        return false;
+                    }
+
+                    found = true;
+                }
+            }
+
+            return found;
         }
 
         private static SqlExpression? ExtractKeys(SqlExpression predicate, string parent,
@@ -148,9 +197,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             List<ProjectionExpression> projections = new List<ProjectionExpression>();
             foreach (ProjectionExpression projection in page.Projection)
             {
-                ColumnExpression source = (ColumnExpression)projection.Expression;
+                SqlExpression source = projection.Expression;
                 ColumnExpression item = new ColumnExpression(projection.Alias, PAGE_ALIAS, source.Type,
-                    source.TypeMapping, source.IsNullable);
+                    source.TypeMapping, nullable: source is not ColumnExpression { IsNullable: false });
                 projections.Add(projection.Update(item));
             }
 
@@ -184,7 +233,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { POSITION };
             foreach (ProjectionExpression projection in select.Projection)
             {
-                if (projection.Expression is not ColumnExpression column || !aliases.Contains(column.TableAlias)
+                if (!IsLocalColumn(projection.Expression, aliases)
                     || projection.Alias.Length == 0 || !names.Add(projection.Alias))
                 {
                     return false;
@@ -193,7 +242,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             foreach (OrderingExpression ordering in select.Orderings)
             {
-                if (ordering.Expression is not ColumnExpression column || !aliases.Contains(column.TableAlias))
+                if (!IsLocalColumn(ordering.Expression, aliases))
                 {
                     return false;
                 }
@@ -201,6 +250,24 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             SqlExpression? predicate = ReferenceEquals(select, page) ? filter : select.Predicate;
             return IsLocal(predicate, aliases) && IsLocal(select.Limit, aliases) && IsLocal(select.Offset, aliases);
+        }
+
+        private static bool IsLocalColumn(SqlExpression expression, HashSet<string> aliases)
+        {
+            // Shared-table dependents use CASE to mark an absent entity. Preserve that
+            // projection as nullable. The ranking helper independently checks whether
+            // the page predicate proves the guard before ordering by the underlying key.
+            if (expression is CaseExpression
+                {
+                    Operand: null,
+                    WhenClauses: [CaseWhenClause clause],
+                    ElseResult: null or SqlConstantExpression { Value: null }
+                } && IsLocal(clause.Test, aliases))
+            {
+                expression = clause.Result;
+            }
+
+            return expression is ColumnExpression column && aliases.Contains(column.TableAlias);
         }
 
         private static bool IsLocal(SqlExpression? expression, HashSet<string> aliases)
