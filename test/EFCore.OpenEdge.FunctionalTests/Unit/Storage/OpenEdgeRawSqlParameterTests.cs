@@ -3,7 +3,9 @@ using System.Data;
 using System.Data.Common;
 using System.Data.Odbc;
 using System.Linq;
+using System.Text;
 using EFCore.OpenEdge.FunctionalTests.Shared;
+using EFCore.OpenEdge.FunctionalTests.Shared.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -50,6 +52,87 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
                 first => Assert.Equal("Ella", first.Value),
                 second => Assert.Equal(42, second.Value),
                 third => Assert.Equal(42, third.Value));
+        }
+
+        /// <summary>Raw format arguments can be reordered and repeated even when the value is null.</summary>
+        [Fact]
+        public void FromSqlRepeatsAndReordersFormatArguments()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string city = null;
+            IQueryable<Customer> query = context.Customers.FromSqlRaw(
+                "SELECT * FROM Customers WHERE Id = {1} AND (City = {0} OR (City IS NULL AND {0} IS NULL))", city, 42);
+
+            using DbCommand command = query.CreateDbCommand();
+
+            Assert.Contains("Id = ? AND (City = ? OR (City IS NULL AND ? IS NULL))", command.CommandText);
+            Assert.Collection(command.Parameters.Cast<DbParameter>(),
+                first => Assert.Equal(42, first.Value),
+                second => Assert.Same(DBNull.Value, second.Value),
+                third => Assert.Same(DBNull.Value, third.Value));
+            Assert.NotSame(command.Parameters[1], command.Parameters[2]);
+            Assert.EndsWith(command.CommandText, query.ToQueryString());
+        }
+
+        /// <summary>Formatted inputs must not consume native markers, named inputs or composed LINQ bindings.</summary>
+        [Theory]
+        [InlineData("")]
+        [InlineData("city")]
+        [InlineData("@city")]
+        public void FromSqlCombinesFormattedAndNativeMarkers(string parameterName)
+        {
+            using ECommerceTestContext context = CreateContext();
+            OdbcParameter city = new OdbcParameter(parameterName, OdbcType.VarChar, 32) { Value = "London" };
+            OdbcParameter name = new OdbcParameter("@name", "Ella");
+            int minimumAge = 21;
+            IQueryable<Customer> query = context.Customers
+                .FromSqlRaw("SELECT * FROM Customers WHERE Id = ? AND Name = @name AND (City = {0} OR City = {0})",
+                    city, name, 42)
+                .Where(customer => customer.Age > minimumAge);
+
+            using DbCommand command = query.CreateDbCommand();
+
+            Assert.Contains("Id = ? AND Name = ? AND (City = ? OR City = ?)", command.CommandText);
+            Assert.Collection(command.Parameters.Cast<DbParameter>(),
+                first => Assert.Equal(42, first.Value),
+                second => Assert.Equal("Ella", second.Value),
+                third => Assert.Equal("London", third.Value),
+                fourth => Assert.Equal("London", fourth.Value),
+                fifth => Assert.Equal(minimumAge, fifth.Value));
+            Assert.NotSame(command.Parameters[2], command.Parameters[3]);
+            Assert.Equal(32, command.Parameters[3].Size);
+            Assert.EndsWith(command.CommandText, query.ToQueryString());
+        }
+
+        /// <summary>Repeated format placeholders cannot share an output buffer.</summary>
+        [Fact]
+        public void FromSqlRejectsRepeatedOutputArguments()
+        {
+            using ECommerceTestContext context = CreateContext();
+            OdbcParameter result = new OdbcParameter("result", OdbcType.Int) { Direction = ParameterDirection.Output };
+            IQueryable<Customer> query = context.Customers.FromSqlRaw("CALL Proc({0}, {0})", result);
+
+            Assert.Throws<InvalidOperationException>(() => query.CreateDbCommand());
+            using DbCommand command = CreateCommand(context, "CALL Proc(@result)", result);
+            Assert.Same(result, command.Parameters[0]);
+        }
+
+        /// <summary>Write commands emit positional markers directly. Formatted SQL keeps a validated name until binding.</summary>
+        [Fact]
+        public void GeneratesDistinctFormatAndWritePlaceholders()
+        {
+            using ECommerceTestContext context = CreateContext();
+            ISqlGenerationHelper helper = context.GetService<ISqlGenerationHelper>();
+            StringBuilder write = new StringBuilder();
+            helper.GenerateParameterNamePlaceholder(write, "p0");
+
+            Assert.Equal("?", write.ToString());
+            Assert.Equal("@p0", helper.GenerateParameterNamePlaceholder("p0"));
+            Assert.Equal("@p0", helper.GenerateParameterNamePlaceholder("@p0"));
+            Assert.Throws<ArgumentException>(() => helper.GenerateParameterNamePlaceholder(""));
+            Assert.Throws<ArgumentException>(() => helper.GenerateParameterNamePlaceholder("@"));
+            Assert.Throws<ArgumentException>(() => helper.GenerateParameterNamePlaceholder("@@p0"));
+            Assert.Throws<ArgumentException>(() => helper.GenerateParameterNamePlaceholder("p0 OR 1 = 1"));
         }
 
         /// <summary>SQL text outside actual parameter markers must remain byte-for-byte intact.</summary>

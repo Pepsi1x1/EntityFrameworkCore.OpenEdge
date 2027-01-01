@@ -5,11 +5,11 @@ using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
-    /// <summary>Reads integer CASE results and BIT columns projected through a value converter.</summary>
+    /// <summary>Reads OpenEdge BIT columns and the integer results of boolean SQL projections.</summary>
     public class OpenEdgeBoolTypeMapping : BoolTypeMapping
     {
-        private static readonly MethodInfo GetInt32Method
-            = typeof(DbDataReader).GetRuntimeMethod(nameof(DbDataReader.GetInt32), [typeof(int)])!;
+        private static readonly MethodInfo GetValueMethod
+            = typeof(DbDataReader).GetRuntimeMethod(nameof(DbDataReader.GetValue), [typeof(int)])!;
 
         /// <summary>Maps OpenEdge BIT values.</summary>
         public OpenEdgeBoolTypeMapping()
@@ -25,7 +25,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 
         /// <inheritdoc />
         public override MethodInfo GetDataReaderMethod()
-            => base.Converter == null ? GetInt32Method : base.GetDataReaderMethod();
+            => base.Converter == null ? GetValueMethod : base.GetDataReaderMethod();
 
         /// <inheritdoc />
         public override Expression CustomizeDataReaderExpression(Expression expression)
@@ -35,9 +35,16 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 return base.CustomizeDataReaderExpression(expression);
             }
 
-            // The query generator emits CASE expressions for unconverted boolean projections.
-            ConstantExpression zero = Expression.Constant(0);
-            return Expression.NotEqual(expression, zero);
+            // Raw SQL returns BIT as Boolean. Generated CASE and CAST projections return Int32.
+            // Read once and unbox only those types so unexpected values still fail materialization.
+            ParameterExpression value = Expression.Variable(typeof(object), "bitValue");
+            BinaryExpression read = Expression.Assign(value, expression);
+            TypeBinaryExpression isBit = Expression.TypeIs(value, typeof(bool));
+            UnaryExpression bit = Expression.Convert(value, typeof(bool));
+            UnaryExpression integer = Expression.Convert(value, typeof(int));
+            BinaryExpression nonzero = Expression.NotEqual(integer, Expression.Constant(0));
+            ConditionalExpression result = Expression.Condition(isBit, bit, nonzero);
+            return Expression.Block([value], read, result);
         }
 
         /// <inheritdoc />

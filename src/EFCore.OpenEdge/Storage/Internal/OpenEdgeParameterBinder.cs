@@ -171,7 +171,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
             }
         }
 
-        private static bool IsNameCharacter(char value)
+        internal static bool IsNameCharacter(char value)
             => char.IsLetterOrDigit(value) || value is '_' or '$' or '#';
 
         private static int SkipQuotedText(string sql, int offset, char delimiter)

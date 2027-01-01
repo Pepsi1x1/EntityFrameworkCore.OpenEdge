@@ -1,3 +1,4 @@
+using System;
 using System.Text;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -31,21 +32,40 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
         /// <inheritdoc />
         public override string GenerateReleaseSavepointStatement(string name) => throw SavepointError();
 
-        private static System.NotSupportedException SavepointError()
-            => new System.NotSupportedException("OpenEdge ODBC transactions do not support savepoints.");
-
-        // EF needs distinct parameter names even though ODBC binds by position.
-        /// <inheritdoc />
-        public override string GenerateParameterNamePlaceholder(string name) => "?";
+        private static NotSupportedException SavepointError()
+            => new NotSupportedException("OpenEdge ODBC transactions do not support savepoints.");
 
         /// <inheritdoc />
+        public override string GenerateParameterNamePlaceholder(string name)
+        {
+            // EF formats FromSql arguments before building the command. Keep their identity
+            // until the binder can order and repeat inputs according to their SQL occurrences.
+            ArgumentException.ThrowIfNullOrEmpty(name);
+            ReadOnlySpan<char> identifier = name.AsSpan(name.StartsWith('@') ? 1 : 0);
+            if (identifier.IsEmpty)
+            {
+                throw new ArgumentException("An OpenEdge parameter marker requires a name.", nameof(name));
+            }
+
+            foreach (char character in identifier)
+            {
+                if (!OpenEdgeParameterBinder.IsNameCharacter(character))
+                {
+                    throw new ArgumentException("The parameter name contains an invalid OpenEdge marker character.", nameof(name));
+                }
+            }
+
+            return base.GenerateParameterNamePlaceholder(name);
+        }
+
+        /// <summary>Writes emit positional parameters in command order, one binding per occurrence.</summary>
         public override void GenerateParameterNamePlaceholder(StringBuilder builder, string name) => builder.Append('?');
 
         /// <inheritdoc />
         public override void DelimitIdentifier(StringBuilder builder, string identifier)
         {
             // Row ID cannot be delimited in OpenEdge
-            if (string.Equals(identifier, "rowid", System.StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(identifier, "rowid", StringComparison.OrdinalIgnoreCase))
             {
                 base.EscapeIdentifier(builder, identifier);
                 return;
@@ -58,7 +78,7 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
         public override string DelimitIdentifier(string identifier)
         {
             // Row ID cannot be delimited in OpenEdge
-            if (string.Equals(identifier, "rowid", System.StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(identifier, "rowid", StringComparison.OrdinalIgnoreCase))
             {
                 return base.EscapeIdentifier(identifier);
             }

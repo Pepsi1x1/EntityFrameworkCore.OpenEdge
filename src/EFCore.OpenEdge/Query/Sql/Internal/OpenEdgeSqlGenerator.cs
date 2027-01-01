@@ -85,8 +85,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             RelationalTypeMapping mapping = parameter.TypeMapping ?? this._typeMappingSource.GetMapping(parameter.Type);
             base.Sql.AddParameter(parameter.InvariantName, parameterName, mapping, parameter.IsNullable);
 
-            string placeholder = helper.GenerateParameterNamePlaceholder(name);
-            base.Sql.Append(placeholder);
+            base.Sql.Append("?");
             return parameter;
         }
 
@@ -346,10 +345,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 return base.VisitProjection(projection);
             }
 
-            if (value is ColumnExpression { IsNullable: true } or ScalarSubqueryExpression)
+            if (value is ColumnExpression { IsNullable: true } or ScalarSubqueryExpression
+                || value is ColumnExpression column
+                && this._projectionSource?.Tables is [FromSqlExpression raw] && column.TableAlias == raw.Alias)
             {
-                // A scalar subquery can yield NULL for a missing row even when the BIT column
-                // it projects is required. CASE WHEN would turn that missing value into false.
+                // A scalar subquery or raw SQL can yield NULL even for a required model
+                // property. Preserve it for EF's null checks and materialization errors.
                 base.Sql.Append("CAST(");
                 base.Visit(value);
                 base.Sql.Append(" AS INT)");
