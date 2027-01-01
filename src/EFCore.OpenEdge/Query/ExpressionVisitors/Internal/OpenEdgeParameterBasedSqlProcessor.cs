@@ -140,6 +140,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
+                    ExceptExpression difference => OpenEdgeExcept.Rewrite(difference, sql, mappings),
                     ScalarSubqueryExpression scalar => this.ProcessScalar(scalar),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     InExpression membership => this.ProcessMembership(membership),
