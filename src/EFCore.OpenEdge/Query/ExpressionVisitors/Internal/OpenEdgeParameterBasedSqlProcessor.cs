@@ -118,7 +118,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     SqlBinaryExpression binary => this.ProcessBinary(binary),
                     SqlUnaryExpression { OperatorType: ExpressionType.Not } unary
                         when unary.Type == typeof(bool) => this.ProcessNegation(unary),
-                    CaseExpression { Operand: null } conditional => this.ProcessCase(conditional),
+                    CaseExpression conditional => this.ProcessCase(conditional),
                     _ => visited
                 };
             }
@@ -233,11 +233,27 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 for (int i = 0; i < cases.Length; i++)
                 {
                     CaseWhenClause clause = conditional.WhenClauses[i];
-                    SqlExpression test = this.AsPredicate(clause.Test);
-                    cases[i] = new CaseWhenClause(test, clause.Result);
+                    SqlExpression test = conditional.Operand == null ? this.AsPredicate(clause.Test) : clause.Test;
+                    cases[i] = new CaseWhenClause(test, this.AsCaseResult(clause.Result));
                 }
 
-                return conditional.Update(null, cases, conditional.ElseResult);
+                SqlExpression? fallback = conditional.ElseResult == null ? null : this.AsCaseResult(conditional.ElseResult);
+                return conditional.Update(conditional.Operand, cases, fallback);
+            }
+
+            private SqlExpression AsCaseResult(SqlExpression value)
+            {
+                // OpenEdge accepts predicates in WHEN, but THEN and ELSE require scalar values.
+                // Keep a missing ELSE as NULL, independently of a false predicate.
+                if (!OpenEdgeSearchCondition.IsPredicate(value))
+                {
+                    return value;
+                }
+
+                RelationalTypeMapping boolean = mappings.GetMapping(typeof(bool));
+                SqlExpression whenTrue = sql.Constant(true, boolean);
+                SqlExpression whenFalse = sql.Constant(false, boolean);
+                return sql.Case([new CaseWhenClause(value, whenTrue)], whenFalse);
             }
 
             private SqlExpression AsPredicate(SqlExpression expression)
