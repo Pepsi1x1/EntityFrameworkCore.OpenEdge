@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
@@ -24,17 +25,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
         {
             DbContextOptions<SequenceCustomerContext> options = base.CreateOptionsBuilder<SequenceCustomerContext>().Options;
             await using SequenceCustomerContext context = new SequenceCustomerContext(options);
-            IModel model = context.GetService<IDesignTimeModel>().Model;
-            ISequence sequence = model.FindSequence(SequenceCustomerContext.SEQUENCE_NAME, "PUB");
-            CreateSequenceOperation create = new CreateSequenceOperation
-            {
-                Name = sequence.Name,
-                Schema = sequence.Schema,
-                StartValue = sequence.StartValue,
-                IncrementBy = sequence.IncrementBy
-            };
-
-            await ExecuteMigrationAsync(context, create);
+            ISequence sequence = await CreateSequenceAsync(context, SequenceCustomerContext.SEQUENCE_NAME);
             try
             {
                 await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
@@ -63,8 +54,55 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
             }
             finally
             {
-                DropSequenceOperation drop = new DropSequenceOperation { Name = sequence.Name, Schema = sequence.Schema };
-                await ExecuteMigrationAsync(context, drop);
+                await DropSequenceAsync(context, sequence);
+            }
+        }
+
+        /// <summary>Ignoring both supplied and unset keys consumes one value per insert and updates related rows.</summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task IgnoredKeysAreGeneratedOnceAndPropagatedAsync(bool useAsync)
+        {
+            DbContextOptions<IgnoredSequenceCustomerContext> options = base.CreateOptionsBuilder<IgnoredSequenceCustomerContext>().Options;
+            await using IgnoredSequenceCustomerContext context = new IgnoredSequenceCustomerContext(options);
+            ISequence sequence = await CreateSequenceAsync(context, IgnoredSequenceCustomerContext.SEQUENCE_NAME);
+            try
+            {
+                await using IDbContextTransaction transaction = await context.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+                Customer supplied = new Customer { Id = -100, Name = "Supplied key" };
+                Customer unset = new Customer { Name = "Unset key" };
+                Order order = new Order { Id = 6747, CustomerId = supplied.Id, OrderDate = new DateOnly(2025, 5, 1) };
+
+                if (useAsync)
+                {
+                    await context.AddRangeAsync(supplied, order, unset);
+                }
+                else
+                {
+                    context.AddRange(supplied, order, unset);
+                }
+
+                Assert.Equal(-100, supplied.Id);
+                PropertyEntry<Customer, int> key = context.Entry(unset).Property(customer => customer.Id);
+                Assert.True(key.IsTemporary);
+
+                int written = useAsync ? await context.SaveChangesAsync() : context.SaveChanges();
+
+                Assert.Equal(3, written);
+                Assert.False(key.IsTemporary);
+                int[] generated = [supplied.Id, unset.Id];
+                Array.Sort(generated);
+                Assert.Equal(new[] { 6745, 6746 }, generated);
+                Assert.Equal(supplied.Id, order.CustomerId);
+                int storedKey = await context.Set<Order>().Where(row => row.Id == order.Id)
+                    .Select(row => row.CustomerId).SingleAsync();
+                Assert.Equal(supplied.Id, storedKey);
+                await transaction.RollbackAsync();
+            }
+            finally
+            {
+                await DropSequenceAsync(context, sequence);
             }
         }
 
@@ -75,11 +113,33 @@ namespace EFCore.OpenEdge.FunctionalTests.Update
             using ECommerceTestContext context = base.CreateContext();
             Customer customer = new Customer { Name = "Without a sequence" };
             context.Add(customer);
-            System.NotSupportedException error = Assert.Throws<System.NotSupportedException>(() => context.SaveChanges());
+            NotSupportedException error = Assert.Throws<NotSupportedException>(() => context.SaveChanges());
             Assert.Contains("Supply the key", error.Message);
         }
 
-        private static async Task ExecuteMigrationAsync(SequenceCustomerContext context, MigrationOperation operation)
+        private static async Task<ISequence> CreateSequenceAsync(DbContext context, string name)
+        {
+            IModel model = context.GetService<IDesignTimeModel>().Model;
+            ISequence sequence = model.FindSequence(name, "PUB");
+            CreateSequenceOperation create = new CreateSequenceOperation
+            {
+                Name = sequence.Name,
+                Schema = sequence.Schema,
+                StartValue = sequence.StartValue,
+                IncrementBy = sequence.IncrementBy
+            };
+
+            await ExecuteMigrationAsync(context, create);
+            return sequence;
+        }
+
+        private static Task DropSequenceAsync(DbContext context, ISequence sequence)
+        {
+            DropSequenceOperation drop = new DropSequenceOperation { Name = sequence.Name, Schema = sequence.Schema };
+            return ExecuteMigrationAsync(context, drop);
+        }
+
+        private static async Task ExecuteMigrationAsync(DbContext context, MigrationOperation operation)
         {
             IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
             IReadOnlyList<MigrationCommand> commands = generator.Generate([operation]);

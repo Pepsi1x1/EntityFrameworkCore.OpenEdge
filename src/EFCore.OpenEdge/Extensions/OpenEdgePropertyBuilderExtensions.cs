@@ -36,26 +36,19 @@ namespace Microsoft.EntityFrameworkCore
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ArgumentException.ThrowIfNullOrWhiteSpace(schema);
             Type type = propertyBuilder.Metadata.ClrType;
-            if (type == typeof(int))
+            Func<IProperty, ITypeBase, ValueGenerator>? factory = type switch
             {
-                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<int>(name, schema), fromDataAnnotation);
-            }
-
-            if (type == typeof(long))
-            {
-                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<long>(name, schema), fromDataAnnotation);
-            }
-
-            if (type == typeof(short))
-            {
-                return propertyBuilder.HasValueGenerator((_, _) => new OpenEdgeSequenceValueGenerator<short>(name, schema), fromDataAnnotation);
-            }
-
-            return null;
+                _ when type == typeof(int) => OpenEdgeSequenceValueGenerator<int>.CreateFactory(name, schema),
+                _ when type == typeof(long) => OpenEdgeSequenceValueGenerator<long>.CreateFactory(name, schema),
+                _ when type == typeof(short) => OpenEdgeSequenceValueGenerator<short>.CreateFactory(name, schema),
+                _ => null
+            };
+            return factory == null ? null : propertyBuilder.HasValueGenerator(factory, fromDataAnnotation);
         }
 
         /// <summary>
         /// Gets a value from the specified OpenEdge sequence when an entity with an unset key is added.
+        /// Keys configured to ignore supplied values receive their permanent value during SaveChanges.
         /// Declare the sequence with <c>ModelBuilder.HasSequence</c> if EF should create it in migrations.
         /// </summary>
         /// <param name="propertyBuilder">The numeric property to generate.</param>
@@ -80,9 +73,8 @@ namespace Microsoft.EntityFrameworkCore
                 throw new ArgumentException("OpenEdge sequence properties must be byte, short, int, long or decimal.", nameof(propertyBuilder));
             }
 
-            return propertyBuilder.ValueGeneratedOnAdd().HasValueGenerator(
-                (property, _) => new OpenEdgeSequenceValueGenerator<TProperty>(
-                    name, schema ?? property.DeclaringType.Model.GetDefaultSchema()));
+            Func<IProperty, ITypeBase, ValueGenerator> factory = OpenEdgeSequenceValueGenerator<TProperty>.CreateFactory(name, schema);
+            return propertyBuilder.ValueGeneratedOnAdd().HasValueGenerator(factory);
         }
     }
 }

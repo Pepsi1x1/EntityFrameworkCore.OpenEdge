@@ -31,6 +31,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
             new EntityFrameworkRelationalServicesBuilder(serviceCollection)
                 .TryAdd<LoggingDefinitions, OpenEdgeLoggingDefinitions>()
                 .TryAdd<IDatabaseProvider, DatabaseProvider<OpenEdgeOptionsExtension>>()
+                .TryAdd<IDatabase, OpenEdgeDatabase>()
                 .TryAdd<IRelationalTypeMappingSource, OpenEdgeTypeMappingSource>()
                 .TryAdd<ISqlGenerationHelper, OpenEdgeSqlGenerationHelper>()
                 .TryAdd<IRelationalCommandBuilderFactory, OpenEdgeRelationalCommandBuilderFactory>()

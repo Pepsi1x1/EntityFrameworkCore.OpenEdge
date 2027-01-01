@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 using Microsoft.EntityFrameworkCore.ValueGeneration;
@@ -18,6 +19,23 @@ namespace EntityFrameworkCore.OpenEdge.ValueGeneration
     internal sealed class OpenEdgeSequenceValueGenerator<TProperty>(string name, string? schema)
         : ValueGenerator<TProperty> where TProperty : struct, INumber<TProperty>
     {
+        internal static Func<IProperty, ITypeBase, ValueGenerator> CreateFactory(string name, string? schema)
+            => (property, typeBase) =>
+            {
+                string? owner = schema ?? property.DeclaringType.Model.GetDefaultSchema();
+                OpenEdgeSequenceValueGenerator<TProperty> sequence = new OpenEdgeSequenceValueGenerator<TProperty>(name, owner);
+                if (!property.IsPrimaryKey() || property.GetBeforeSaveBehavior() != PropertySaveBehavior.Ignore)
+                {
+                    return sequence;
+                }
+
+                // Ignore applies even when the entity already has an explicit key. Defer allocation
+                // for both paths so an initially unset key also consumes just one sequence value.
+                TemporaryNumberValueGeneratorFactory factory = new TemporaryNumberValueGeneratorFactory();
+                ValueGenerator temporary = factory.Create(property, typeBase);
+                return new OpenEdgeDeferredSequenceValueGenerator(temporary, sequence);
+            };
+
         /// <inheritdoc />
         public override bool GeneratesTemporaryValues => false;
 
