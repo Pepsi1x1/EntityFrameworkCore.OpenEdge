@@ -7,7 +7,10 @@ using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Extensions;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
+using EntityFrameworkCore.OpenEdge.Storage.Internal;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
+using EntityFrameworkCore.OpenEdge.Update.Internal;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -24,6 +27,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         private SelectExpression? _projectionSource;
         private bool _insideCase;
         private TableExpression? _writeTarget;
+        private string? _captureKey;
 
         /// <inheritdoc />
         public OpenEdgeSqlGenerator(
@@ -34,12 +38,62 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             this._typeMappingSource = typeMappingSource;
         }
 
+        /// <inheritdoc />
+        public override IRelationalCommand GetCommand(Expression queryExpression)
+        {
+            IRelationalCommand command = base.GetCommand(queryExpression);
+            if (queryExpression is not DeleteExpression { Table.Table: ITable table }
+                || OpenEdgeBulkDelete.GetKey(table) is not IColumn key)
+            {
+                return command;
+            }
+
+            if (command is not OpenEdgeRelationalCommand target)
+            {
+                throw new NotSupportedException("OpenEdge bulk delete cascades require the OpenEdge relational command builder.");
+            }
+
+            // EF has validated the DELETE shape. Revisit the same expression to retain
+            // tags, parameter order and redaction in the key query.
+            try
+            {
+                this._captureKey = base.Dependencies.SqlGenerationHelper.DelimitIdentifier(key.Name);
+                IRelationalCommand capture = base.GetCommand(queryExpression);
+                target.BulkDelete = new OpenEdgeBulkDelete(table, this._captureKey, capture,
+                    base.Dependencies.SqlGenerationHelper, base.Dependencies.RelationalCommandBuilderFactory,
+                    this._typeMappingSource.GetMapping(typeof(int)));
+                return target;
+            }
+            finally
+            {
+                this._captureKey = null;
+            }
+        }
+
         protected override Expression VisitDelete(DeleteExpression deleteExpression)
         {
             this._writeTarget = deleteExpression.Table;
-            Expression result = base.VisitDelete(deleteExpression);
-            this._writeTarget = null;
-            return result;
+            try
+            {
+                if (this._captureKey == null)
+                {
+                    return base.VisitDelete(deleteExpression);
+                }
+
+                base.Sql.Append("SELECT ").Append(this._captureKey).Append(" FROM ");
+                this.Visit(deleteExpression.Table);
+                if (deleteExpression.SelectExpression.Predicate is { } predicate)
+                {
+                    base.Sql.AppendLine().Append("WHERE ");
+                    this.Visit(predicate);
+                }
+
+                return deleteExpression;
+            }
+            finally
+            {
+                this._writeTarget = null;
+            }
         }
 
         protected override Expression VisitUpdate(UpdateExpression updateExpression)

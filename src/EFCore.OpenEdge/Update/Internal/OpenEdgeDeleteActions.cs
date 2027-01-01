@@ -10,14 +10,16 @@ using Microsoft.EntityFrameworkCore.Update;
 
 namespace EntityFrameworkCore.OpenEdge.Update.Internal;
 
-/// <summary>Plans set-based changes for untracked dependents before a tracked DELETE.</summary>
+/// <summary>Plans set-based changes for untracked dependents before deleting principals.</summary>
 internal sealed class OpenEdgeDeleteActions(
-    ModificationCommandBatchFactoryDependencies dependencies,
-    IReadOnlyList<IRelationalParameter> parameters)
+    ISqlGenerationHelper sql,
+    IRelationalCommandBuilderFactory factory,
+    IReadOnlyList<IRelationalParameter> parameters,
+    bool bulk)
 {
     private readonly List<IRelationalCommand> _commands = [];
     private readonly HashSet<string> _path = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    private ISqlGenerationHelper Sql => dependencies.SqlGenerationHelper;
+    private ISqlGenerationHelper Sql => sql;
 
     internal static IReadOnlyList<IRelationalCommand> Create(
         IReadOnlyModificationCommand command,
@@ -38,17 +40,27 @@ internal sealed class OpenEdgeDeleteActions(
             throw new NotSupportedException("OpenEdge SaveChanges cascades require a tracked table DELETE.");
         }
 
-        OpenEdgeDeleteActions actions = new OpenEdgeDeleteActions(dependencies, parameters);
+        OpenEdgeDeleteActions actions = new OpenEdgeDeleteActions(
+            dependencies.SqlGenerationHelper, dependencies.CommandBuilderFactory, parameters, bulk: false);
         actions.Visit(command.Table, generator.GetDeletePredicate(command));
+        return actions._commands;
+    }
+
+    internal static IReadOnlyList<IRelationalCommand> ForBulkDelete(
+        ITable table, string predicate, ISqlGenerationHelper helper,
+        IRelationalCommandBuilderFactory commandFactory, IReadOnlyList<IRelationalParameter> keyParameters)
+    {
+        OpenEdgeDeleteActions actions = new OpenEdgeDeleteActions(helper, commandFactory, keyParameters, bulk: true);
+        actions.Visit(table, predicate);
         return actions._commands;
     }
 
     private void Visit(ITable principal, string predicate)
     {
         this._path.Add(principal.Name);
-        foreach (IForeignKeyConstraint constraint in principal.ReferencingForeignKeyConstraints)
+        foreach (IForeignKeyConstraint constraint in this.References(principal))
         {
-            DeleteBehavior? action = GetAction(constraint);
+            DeleteBehavior? action = this.GetAction(constraint);
             if (!action.HasValue)
             {
                 continue;
@@ -57,7 +69,7 @@ internal sealed class OpenEdgeDeleteActions(
             ITable dependent = constraint.Table;
             if (this._path.Contains(dependent.Name))
             {
-                throw new NotSupportedException("OpenEdge SaveChanges cascades cannot revisit a table name on the same delete path.");
+                throw new NotSupportedException("OpenEdge cascades cannot revisit a table name on the same delete path.");
             }
 
             string filter = this.CreateFilter(constraint, predicate);
@@ -83,15 +95,57 @@ internal sealed class OpenEdgeDeleteActions(
         this._path.Remove(principal.Name);
     }
 
-    private static DeleteBehavior? GetAction(IForeignKeyConstraint constraint)
+    private IEnumerable<IForeignKeyConstraint> References(ITable principal)
     {
-        DeleteBehavior?[] actions = constraint.MappedForeignKeys.Select(key => key.GetOpenEdgeSaveChangesAction()).Distinct().ToArray();
+        if (!bulk)
+        {
+            return principal.ReferencingForeignKeyConstraints;
+        }
+
+        // Concrete sibling tables can reference one another. Delete the referencing
+        // siblings first without changing unrelated optional relationships.
+        List<IForeignKeyConstraint> pending = principal.ReferencingForeignKeyConstraints
+            .Where(constraint => this.GetAction(constraint).HasValue).ToList();
+        List<IForeignKeyConstraint> ordered = [];
+        while (pending.Count != 0)
+        {
+            int index = pending.FindIndex(candidate => !pending.Any(other => other.Table != candidate.Table
+                && other.Table.ForeignKeyConstraints.Any(key => key.PrincipalTable == candidate.Table)));
+            if (index < 0)
+            {
+                throw new NotSupportedException("OpenEdge cannot order bulk deletes across cyclic sibling relationships.");
+            }
+
+            ordered.Add(pending[index]);
+            pending.RemoveAt(index);
+        }
+
+        return ordered;
+    }
+
+    private DeleteBehavior? GetAction(IForeignKeyConstraint constraint)
+    {
+        DeleteBehavior?[] actions = constraint.MappedForeignKeys.Select(this.GetAction).Distinct().ToArray();
         if (actions.Length > 1)
         {
-            throw new NotSupportedException($"All mappings of '{constraint.Name}' must agree on the OpenEdge SaveChanges action.");
+            throw new NotSupportedException($"All mappings of '{constraint.Name}' must agree on the OpenEdge delete action.");
         }
 
         return actions.SingleOrDefault();
+    }
+
+    private DeleteBehavior? GetAction(IForeignKey key)
+    {
+        if (!bulk)
+        {
+            return key.GetOpenEdgeSaveChangesAction();
+        }
+
+        // A TPT dependent spans several rows. Retire the derived rows of an opted-in
+        // dependent before its base row, while leaving unrelated FKs restrictive.
+        bool derivedRow = this._path.Count > 1 && !key.IsOwnership
+            && key.RequiresCascadeMetadata() && key.DeleteBehavior == DeleteBehavior.Cascade;
+        return derivedRow || key.HasOpenEdgeBulkDeleteCascade() ? DeleteBehavior.Cascade : null;
     }
 
     private string CreateFilter(IForeignKeyConstraint constraint, string predicate)
@@ -110,7 +164,7 @@ internal sealed class OpenEdgeDeleteActions(
     {
         // Each statement contains the original DELETE predicate exactly once, including
         // its original concurrency values, null checks and ODBC parameter order.
-        IRelationalCommandBuilder builder = dependencies.CommandBuilderFactory.Create();
+        IRelationalCommandBuilder builder = factory.Create();
         builder.Append(statement);
         foreach (IRelationalParameter parameter in parameters)
         {

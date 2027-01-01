@@ -13,5 +13,6 @@ public class OpenEdgeTPCInheritanceBulkUpdatesFixture : Microsoft.EntityFramewor
     {
         base.OnModelCreating(modelBuilder, context);
         OpenEdgeTpcInheritanceModel.Configure(modelBuilder);
+        OpenEdgeInheritanceBulkDeletes.Configure(modelBuilder);
     }
 }

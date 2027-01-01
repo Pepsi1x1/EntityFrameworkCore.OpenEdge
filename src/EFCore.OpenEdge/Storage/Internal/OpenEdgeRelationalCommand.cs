@@ -2,6 +2,7 @@ using System;
 using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
+using EntityFrameworkCore.OpenEdge.Update.Internal;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -13,6 +14,22 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
         IRelationalCommandTemplate template)
         : RelationalCommand(dependencies, template.CommandText, template.LogCommandText, template.Parameters)
     {
+        internal OpenEdgeBulkDelete BulkDelete { get; set; }
+
+        /// <inheritdoc />
+        public override void PopulateFrom(IRelationalCommandTemplate commandTemplate)
+        {
+            base.PopulateFrom(commandTemplate);
+            // Pooled commands must also forget a plan when the next query is an ordinary command.
+            this.BulkDelete = (commandTemplate as OpenEdgeRelationalCommand)?.BulkDelete;
+        }
+
+        /// <inheritdoc />
+        public override int ExecuteNonQuery(RelationalCommandParameterObject parameterObject)
+            => this.BulkDelete == null
+                ? base.ExecuteNonQuery(parameterObject)
+                : this.BulkDelete.Execute(parameterObject);
+
         // Check before EF opens the connection. ODBC's default async wrappers
         // otherwise return a cancelled task and lose the original failure site.
         /// <inheritdoc />
@@ -36,7 +53,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
             RelationalCommandParameterObject parameterObject, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return base.ExecuteNonQueryAsync(parameterObject, cancellationToken);
+            return this.BulkDelete == null
+                ? base.ExecuteNonQueryAsync(parameterObject, cancellationToken)
+                : this.BulkDelete.ExecuteAsync(parameterObject, cancellationToken);
         }
 
         /// <inheritdoc />

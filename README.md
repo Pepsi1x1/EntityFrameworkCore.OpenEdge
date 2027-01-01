@@ -115,6 +115,25 @@ Use `DeleteBehavior.SetNull` instead to keep the dependents when all foreign key
 
 The database foreign key remains restrictive. Direct SQL and `ExecuteDelete` bypass these actions. Use separate tables with acyclic delete paths and tracked table deletes. Ownership links, stored procedure deletes and paths that revisit a table name are unsupported.
 
+### Cascading ExecuteDelete
+
+To delete dependent rows with `ExecuteDelete` or `ExecuteDeleteAsync`, opt in separately on each cascade relationship.
+
+```csharp
+modelBuilder.Entity<Order>()
+    .HasOne<Customer>()
+    .WithMany()
+    .HasForeignKey(order => order.CustomerId)
+    .OnDelete(DeleteBehavior.ClientCascade)
+    .Metadata.UseOpenEdgeBulkDeleteCascade();
+```
+
+The provider captures the matching principal IDs, locks those rows with `SELECT ... FOR UPDATE` and checks the original query again before any writes. A change to the selected key set raises `DbUpdateConcurrencyException`. The cascade follows physical foreign keys, including derived rows in a TPT dependent. Query filters on dependents do not limit the cascade. The result counts only deleted principals. This option leaves direct SQL and the database foreign key unchanged.
+
+The target must have a single `INTEGER` primary key. Each call supports up to 256 principals and fails before any writes if the selection is larger. Use separate tables and acyclic relationships. Choose a stable predicate because the provider evaluates it twice.
+
+The provider starts a serializable transaction and rolls it back on failure. OpenEdge can hold table locks until that transaction finishes. An existing explicit transaction keeps its own isolation level. Use serializable isolation when concurrent changes could affect the predicate. Roll back the caller's transaction after any failure or cancellation because OpenEdge has no savepoints. Ambient transactions and `ReadUncommitted` isolation are unsupported.
+
 ### Querying a view through a mapped function
 
 OpenEdge SQL functions return scalar values. For a parameterless table-valued function mapped with `HasDbFunction` or `ToFunction`, deploy a view with the same name, schema and result columns. The provider queries that view directly.

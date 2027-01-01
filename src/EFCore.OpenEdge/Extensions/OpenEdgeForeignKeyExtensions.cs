@@ -10,6 +10,7 @@ namespace Microsoft.EntityFrameworkCore;
 public static class OpenEdgeForeignKeyExtensions
 {
     private const string SAVE_CHANGES_ACTION = "OpenEdge:SaveChangesAction";
+    private const string BULK_DELETE_CASCADE = "OpenEdge:BulkDeleteCascade";
 
     // Owned rows and TPT base/derived rows form a single entity graph. EF tracks
     // the rows together and orders their deletes without a database cascade.
@@ -37,6 +38,43 @@ public static class OpenEdgeForeignKeyExtensions
         return foreignKey;
     }
 
+    /// <summary>
+    /// Includes this dependent table when ExecuteDelete removes principals. OpenEdge takes a locked
+    /// snapshot of at most 256 single INTEGER keys and deletes dependents in the same transaction.
+    /// Direct SQL keeps the restrictive database foreign key.
+    /// </summary>
+    /// <param name="foreignKey">A non-recursive cascade relationship between separate tables.</param>
+    /// <returns>The configured foreign key.</returns>
+    public static IMutableForeignKey UseOpenEdgeBulkDeleteCascade(this IMutableForeignKey foreignKey)
+    {
+        ArgumentNullException.ThrowIfNull(foreignKey);
+        ValidateRelationship(foreignKey, DeleteBehavior.Cascade);
+        if (foreignKey.DeleteBehavior is not (DeleteBehavior.Cascade or DeleteBehavior.ClientCascade))
+        {
+            throw new InvalidOperationException("Configure a cascade relationship before enabling bulk delete cascades.");
+        }
+
+        foreignKey.DeleteBehavior = DeleteBehavior.ClientCascade;
+        foreignKey[BULK_DELETE_CASCADE] = true;
+        return foreignKey;
+    }
+
+    internal static bool HasOpenEdgeBulkDeleteCascade(this IReadOnlyForeignKey foreignKey)
+    {
+        if (foreignKey[BULK_DELETE_CASCADE] is not true)
+        {
+            return false;
+        }
+
+        ValidateRelationship(foreignKey, DeleteBehavior.Cascade);
+        if (foreignKey.DeleteBehavior != DeleteBehavior.ClientCascade)
+        {
+            throw new InvalidOperationException("The relationship delete behavior conflicts with its OpenEdge bulk delete cascade.");
+        }
+
+        return true;
+    }
+
     internal static DeleteBehavior? GetOpenEdgeSaveChangesAction(this IReadOnlyForeignKey foreignKey)
     {
         if (foreignKey[SAVE_CHANGES_ACTION] is not DeleteBehavior action)
@@ -58,7 +96,7 @@ public static class OpenEdgeForeignKeyExtensions
     {
         if (foreignKey.IsOwnership || foreignKey.DeclaringEntityType == foreignKey.PrincipalEntityType)
         {
-            throw new NotSupportedException("OpenEdge SaveChanges cascades require a non-owned, non-recursive relationship.");
+            throw new NotSupportedException("OpenEdge cascades require a non-owned, non-recursive relationship.");
         }
 
         // An optional composite relationship may still contain a required column.
