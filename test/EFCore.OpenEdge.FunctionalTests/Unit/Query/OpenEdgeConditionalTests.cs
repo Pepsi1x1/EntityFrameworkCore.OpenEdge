@@ -20,6 +20,19 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
             Assert.Contains(" ON 1 = 1", sql);
         }
 
+        /// <summary>A second join requires an explicit reference to the optional input, including its null values.</summary>
+        [Fact]
+        public void DefaultIfEmptyBeforeACollectionJoinReferencesTheOptionalTable()
+        {
+            using ECommerceTestContext context = CreateContext();
+            string sql = context.Customers.Where(customer => customer.City == "Seattle").DefaultIfEmpty()
+                .Select(customer => new { customer.Id, Orders = customer.Orders.ToList() }).ToQueryString();
+
+            Assert.Contains("LEFT JOIN", sql);
+            Assert.DoesNotContain(" ON 1 = 1", sql);
+            Assert.Matches("ON (\"\\w+\"[.]\"\\w+\") IS NULL OR \\1 IS NOT NULL", sql);
+        }
+
         /// <summary>A BIT column used as a join condition needs an explicit comparison.</summary>
         [Fact]
         public void BooleanJoinKeyUsesAPredicate()

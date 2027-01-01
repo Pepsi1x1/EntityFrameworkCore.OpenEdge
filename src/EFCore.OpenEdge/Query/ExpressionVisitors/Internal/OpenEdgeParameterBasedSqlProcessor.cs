@@ -251,6 +251,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeUnionRank.Rewrite(select, sql, mappings);
                 select = OpenEdgeNestedAggregate.Rewrite(select, sql);
                 select = OpenEdgeGroupedKey.Rewrite(select);
+                select = OpenEdgeUnconditionalJoin.Rewrite(select, sql);
                 foreach (ProjectionExpression projection in select.Projection)
                 {
                     if (projection.Alias.Length > OpenEdgeIdentifier.MAX_LENGTH)
