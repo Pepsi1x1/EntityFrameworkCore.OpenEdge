@@ -49,7 +49,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                         when table is CrossJoinExpression || select.Tables[i] is InnerJoinExpression or LeftJoinExpression => source,
                     _ => null
                 };
-                if (page == null || !groupedPair && !IsOrderedParentPage(page))
+                if (page == null || !groupedPair && !IsOrderedParentPage(page)
+                    && !(table is LeftJoinExpression && IsOptionalPage(page)))
                 {
                     continue;
                 }
@@ -180,6 +181,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             }
 
             return IsOrderedParentPage(first, groupedJoin: true) && IsOrderedParentPage(second, groupedJoin: true);
+        }
+
+        private static bool IsOptionalPage(SelectExpression page)
+        {
+            // A limit on a derived right side must select the page before
+            // matching its parents. Sorting on the optional row can leave
+            // ties, so rank with the original source key as the last term.
+            return page is
+                {
+                    Tables: [TableExpression, LeftJoinExpression { Table.Alias: { } alias }],
+                    IsDistinct: false, GroupBy.Count: 0, Having: null, Projection.Count: > 0,
+                    Offset: null or SqlConstantExpression { Value: int and >= 0 },
+                    Limit: SqlConstantExpression { Value: int and > 0 }, Orderings.Count: > 0
+                }
+                && page.Orderings.Any(order => order.Expression is ColumnExpression column && column.TableAlias == alias)
+                && IsLocal(page, page, page.Predicate, parent: null);
         }
 
         private static bool IsOrderedParentPage(SelectExpression parent, bool groupedJoin = false)

@@ -9,6 +9,28 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
 /// <summary>Checks the original page boundaries when a later sort or join can change the rows.</summary>
 public sealed class OpenEdgeComposedPageTests
 {
+    /// <summary>A left join cannot change which rows belong to an independently ordered page.</summary>
+    [Fact]
+    public void RanksAnIndependentRightPageBeforeJoiningItsParent()
+    {
+        using ECommerceTestContext context = CreateContext();
+        IQueryable<Customer> page = (from customer in context.Customers
+                                     from order in customer.Orders.DefaultIfEmpty()
+                                     orderby order.Status
+                                     select customer).Skip(2).Take(3);
+        string sql = (from source in context.Orders
+                      join customer in page on source.CustomerId equals customer.Id into matches
+                      from match in matches.DefaultIfEmpty()
+                      select new { source.Id, match.Name }).ToQueryString();
+
+        Assert.DoesNotContain("FETCH FIRST", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("\"oe_position\" > 2", sql);
+        Assert.Contains("\"oe_position\" <= 5", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Status\"", sql);
+    }
+
     /// <summary>Each independent page keeps its filter, sort and limits before the grouped join.</summary>
     [Theory]
     [InlineData(true)]
