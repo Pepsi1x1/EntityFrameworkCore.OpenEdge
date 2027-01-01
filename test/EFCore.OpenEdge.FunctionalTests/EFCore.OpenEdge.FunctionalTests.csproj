@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EFCore.OpenEdge\EFCore.OpenEdge.csproj" />
+    <ProjectReference Include="..\..\src\EFCore.OpenEdge.NetTopologySuite\EFCore.OpenEdge.NetTopologySuite.csproj" />
   </ItemGroup>
 
   <ItemGroup>

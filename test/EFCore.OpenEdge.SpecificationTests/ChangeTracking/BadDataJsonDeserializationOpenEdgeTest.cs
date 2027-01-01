@@ -1,4 +1,5 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using EntityFrameworkCore.OpenEdge.NetTopologySuite;
 using Microsoft.EntityFrameworkCore;
 
 namespace EFCore.OpenEdge.SpecificationTests.ChangeTracking;
@@ -10,6 +11,7 @@ public sealed class BadDataJsonDeserializationOpenEdgeTest : BadDataJsonDeserial
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         OpenEdgeTestHelpers.Instance.UseProviderOptions(optionsBuilder);
+        optionsBuilder.UseOpenEdgeNetTopologySuite();
         base.OnConfiguring(optionsBuilder);
     }
 }

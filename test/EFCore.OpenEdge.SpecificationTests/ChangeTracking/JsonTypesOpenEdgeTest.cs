@@ -1,5 +1,7 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using EntityFrameworkCore.OpenEdge.NetTopologySuite;
 using Microsoft.EntityFrameworkCore.TestUtilities;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace EFCore.OpenEdge.SpecificationTests.ChangeTracking;
 
@@ -8,4 +10,8 @@ public sealed class JsonTypesOpenEdgeTest(Microsoft.EntityFrameworkCore.NonShare
     : Microsoft.EntityFrameworkCore.JsonTypesRelationalTestBase(fixture)
 {
     protected override ITestStoreFactory NonSharedTestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    protected override IServiceCollection AddServices(IServiceCollection serviceCollection)
+        => base.AddServices(serviceCollection).AddEntityFrameworkOpenEdgeNetTopologySuite();
 }

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>EntityFrameworkCore.OpenEdge.NetTopologySuite</AssemblyName>
+    <RootNamespace>EntityFrameworkCore.OpenEdge.NetTopologySuite</RootNamespace>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>11.0.0</Version>
+    <Authors>Alex Wiese, Ernests Rudzitis</Authors>
+    <Description>Optional NetTopologySuite geometry storage and JSON serialization for EntityFrameworkCore.OpenEdge.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../EFCore.OpenEdge/EFCore.OpenEdge.csproj" />
+    <PackageReference Include="NetTopologySuite" Version="2.6.0" />
+    <None Update="README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+</Project>
