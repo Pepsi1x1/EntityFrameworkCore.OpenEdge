@@ -20,8 +20,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             IReadOnlyList<SqlExpression> arguments,
             IDiagnosticsLogger<DbLoggerCategory.Query> logger)
         {
+            // Type.GetTypeCode reports an enum's backing type. Leave enum names
+            // and nullable fallbacks to EF's converter-aware EnumMethodTranslator.
             if (instance != null && method.Name == nameof(object.ToString) && arguments.Count == 0
-                && IsNumeric(instance.Type))
+                && !instance.Type.IsEnum && IsNumeric(instance.Type))
             {
                 return sql.Convert(instance, typeof(string));
             }
