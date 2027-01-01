@@ -128,6 +128,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
+                    JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
                     UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
                     PredicateJoinExpressionBase join => join.Update(join.Table, this.AsPredicate(join.JoinPredicate)),
@@ -143,6 +144,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SelectExpression ProcessSelect(SelectExpression select)
             {
+                select = OpenEdgeJsonGrouping.Rewrite(select, sql, mappings);
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 foreach (ProjectionExpression projection in select.Projection)
                 {

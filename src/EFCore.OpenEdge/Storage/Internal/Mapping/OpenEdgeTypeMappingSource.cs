@@ -188,7 +188,9 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             var storeTypeNameBase = mappingInfo.StoreTypeNameBase;
 
             if (clrType == typeof(JsonTypePlaceholder)
-                && (storeTypeName == null || string.Equals(storeTypeNameBase, "clob", StringComparison.OrdinalIgnoreCase)))
+                && (storeTypeName == null || string.Equals(storeTypeNameBase, "clob", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(storeTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase)
+                    && mappingInfo.Size is > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH))
             {
                 return this._json;
             }

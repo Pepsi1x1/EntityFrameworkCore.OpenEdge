@@ -10,7 +10,7 @@ This project runs Microsoft’s EF Core 11.0.1 relational and core test bases th
 2. Create a new database from [OpenEdge’s UTF-8 template](https://docs.progress.com/bundle/openedge-oracle-dataserver-128/page/Creating-an-empty-OpenEdge-database.html) in `$DLC/prolang/utf/empty`. The default Western European template cannot preserve all the Unicode seed values. Choose a name beginning with `efspec` and bind the SQL broker to loopback.
 3. Set `OPENEDGE_SPEC_CONNECTION_STRING` in the test process environment. Use an account with access to the catalogs and permission to create tables, constraints, indexes, views and sequences. Supply credentials through your local environment, outside the repository.
 
-The procedure tests compile Java code using OpenEdge SQL. Before starting the broker, set its Java paths to match the JDK configured for your OpenEdge installation. This example assumes `DLC` and `JAVA_HOME` are set in the broker's PowerShell session.
+The stored procedure and JSON query tests compile Java code using OpenEdge SQL. The test user needs permission to create and drop procedures and functions. Before starting the broker, set its Java paths to match the JDK configured for your OpenEdge installation. This example assumes `DLC` and `JAVA_HOME` are set in the broker's PowerShell session.
 
 ```powershell
 $env:PROSQL_JAVACPATH = "$env:JAVA_HOME\bin\javac.exe"
@@ -44,7 +44,7 @@ Change the architecture and output path together if you use a different driver. 
 
 Run `-class '*RelationalComplianceOpenEdgeTest'` to see which EF test bases lack adapters. Missing test bases, inherited upstream skips, setup failures, failed assertions and unsupported SQL are distinct results. A fixture error can fail every case in a class before its query runs.
 
-The Northwind procedure fixtures install Java procedures in their test schema. The UDF fixture does not install the full set of scalar and table-valued functions. Physical database creation and deletion require OpenEdge administration tools. Other open areas include database cascades, generated-key readback, JSON paths and window functions.
+The Northwind procedure fixtures install Java procedures in their test schema. The JSON query fixture installs `EF_JSON_TOKEN` and uses bounded `VARCHAR` columns for its documents. The general UDF fixture does not install the full set of scalar and table-valued functions. Physical database creation and deletion require OpenEdge administration tools. Other open areas include database cascades, generated-key readback, JSON collection queries and window functions.
 
 The 28 [stored-procedure update scenarios](https://github.com/dotnet/efcore/blob/v11.0.1/test/EFCore.Relational.Specification.Tests/Update/StoredProcedureUpdateTestBase.cs) run in both sync and async modes. Microsoft gives the public theories and their protected helpers the same names. xUnit looks up test methods by name, so the adapter exposes one theory with 56 named rows. Each row calls the corresponding EF override and runs the base class setup and cleanup. The xUnit1024 exception in `Update/StoredProcedureUpdateOpenEdgeTest.cs` covers only those required overrides. No test base is excluded from the compliance check.
 

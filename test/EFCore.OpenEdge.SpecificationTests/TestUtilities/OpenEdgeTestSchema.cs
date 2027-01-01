@@ -68,14 +68,15 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
             using (OdbcCommand procedures = connection.CreateCommand())
             {
                 procedures.CommandText = """
-                    SELECT proc_name FROM SYSPROGRESS.SYSPROCEDURES
-                    WHERE owner = ? AND proc_type = 'stored'
+                    SELECT proc_name, proc_type FROM SYSPROGRESS.SYSPROCEDURES
+                    WHERE owner = ? AND proc_type IN ('stored', 'sudf')
                     """;
                 procedures.Parameters.Add("owner", OdbcType.VarChar, 32).Value = this.Name;
                 using OdbcDataReader reader = procedures.ExecuteReader();
                 while (reader.Read())
                 {
-                    statements.Add($"DROP PROCEDURE \"{this.Name}\".{Quote(reader.GetString(0))}");
+                    string kind = reader.GetString(1) == "sudf" ? "FUNCTION" : "PROCEDURE";
+                    statements.Add($"DROP {kind} \"{this.Name}\".{Quote(reader.GetString(0))}");
                 }
             }
 
