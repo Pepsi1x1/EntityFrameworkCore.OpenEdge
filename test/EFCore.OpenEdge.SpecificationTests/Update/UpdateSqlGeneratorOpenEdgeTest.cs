@@ -107,7 +107,10 @@ public sealed class UpdateSqlGeneratorOpenEdgeTest : UpdateSqlGeneratorTestBase
         IUpdateSqlGenerator generator = this.CreateSqlGenerator();
         string sql = generator.GenerateNextSequenceValueOperation("sequence\"; --", null);
 
-        Assert.Equal("SELECT \"sequence\"\"; --\".NEXTVAL FROM SYSPROGRESS.SYSCALCTABLE", sql);
+        Assert.Equal("SELECT \"PUB\".\"sequence\"\"; --\".NEXTVAL FROM SYSPROGRESS.SYSCALCTABLE", sql);
+
+        string qualified = generator.GenerateNextSequenceValueOperation("sequence\"; --", "owner\"; --");
+        Assert.Equal("SELECT \"owner\"\"; --\".\"sequence\"\"; --\".NEXTVAL FROM SYSPROGRESS.SYSCALCTABLE", qualified);
     }
 
     /// <inheritdoc />
