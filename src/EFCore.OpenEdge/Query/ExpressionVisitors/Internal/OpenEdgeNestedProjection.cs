@@ -14,8 +14,8 @@ internal static class OpenEdgeNestedProjection
     {
         for (int index = 1; index < collection.Tables.Count; index++)
         {
-            if (collection.Tables[index] is not (LeftJoinExpression or InnerJoinExpression)
-                || collection.Tables[index] is not PredicateJoinExpressionBase
+            if (collection.Tables[index] is not (LeftJoinExpression or InnerJoinExpression or OuterApplyExpression or CrossApplyExpression)
+                || collection.Tables[index] is not JoinExpressionBase
                 {
                     Table: SelectExpression
                     {
@@ -43,7 +43,7 @@ internal static class OpenEdgeNestedProjection
                 projections ??= [.. nested.Projection];
                 projections[i] = item.Update(one);
                 ColumnExpression marker = new ColumnExpression(item.Alias, alias, one.Type, one.TypeMapping, true);
-                lifted.Add(item.Alias, join is LeftJoinExpression
+                lifted.Add(item.Alias, join is LeftJoinExpression or OuterApplyExpression
                     ? sql.Case([new CaseWhenClause(sql.IsNotNull(marker), column)], null)
                     : column);
             }
@@ -52,10 +52,22 @@ internal static class OpenEdgeNestedProjection
             {
                 SelectExpression source = nested.Update(nested.Tables, nested.Predicate, [], null, projections, [], null, null);
                 TableExpressionBase[] tables = [.. collection.Tables];
-                tables[index] = join.Update(source, join.JoinPredicate);
+                tables[index] = join switch
+                {
+                    OuterApplyExpression outer => outer.Update(source),
+                    CrossApplyExpression cross => cross.Update(source),
+                    PredicateJoinExpressionBase predicate => predicate.Update(source, predicate.JoinPredicate),
+                    _ => throw new InvalidOperationException()
+                };
                 SelectExpression updated = collection.Update(tables, collection.Predicate, collection.GroupBy, null,
                     collection.Projection, [], null, null);
                 collection = new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(updated);
+                // With ancestor values removed, the remaining APPLY can be
+                // translated in its immediate parent's scope.
+                if (join is OuterApplyExpression or CrossApplyExpression)
+                {
+                    collection = OpenEdgeCorrelatedApply.Rewrite(collection, sql);
+                }
             }
         }
 

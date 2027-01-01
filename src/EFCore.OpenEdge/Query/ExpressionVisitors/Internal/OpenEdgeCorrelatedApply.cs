@@ -33,16 +33,72 @@ internal static class OpenEdgeCorrelatedApply
             if (source is OuterApplyExpression or CrossApplyExpression && table is SelectExpression
                 {
                     Tables: [{ Alias: { } child } first, ..],
-                    IsDistinct: false, Limit: null, Offset: null, Having: null, Orderings.Count: 0
-                } collection && !parents.Contains(child) && IsIndependentSource(first))
+                    Limit: null, Offset: null, Having: null, Orderings.Count: 0
+                } collection && !parents.Contains(child))
             {
-                select = RewriteCollection(select, index, collection, child, parents, sql);
+                if (!IsIndependentSource(first) && first is SelectExpression input)
+                {
+                    collection = LiftInputPredicate(collection, input, parents, sql);
+                }
+
+                if (IsIndependentSource(collection.Tables[0]))
+                {
+                    select = RewriteCollection(select, index, collection, child, parents, sql);
+                }
             }
 
             parents.Add(table.Alias);
         }
 
         return select;
+    }
+
+    private static SelectExpression LiftInputPredicate(SelectExpression collection, SelectExpression input,
+        HashSet<string> parents, ISqlExpressionFactory sql)
+    {
+        if (input is not
+            {
+                Alias: { } alias, Tables: [{ Alias: { } child } first], Predicate: { } predicate,
+                Limit: null, Offset: null, Orderings.Count: 0, GroupBy.Count: 0, Having: null
+            } || parents.Contains(child) || !IsIndependentSource(first))
+        {
+            return collection;
+        }
+
+        // A grouping over a computed key first projects it in a derived table.
+        // Carry equality keys through that projection so the next level can
+        // partition by parent. This also preserves DISTINCT within each parent.
+        HashSet<string> locals = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { child };
+        List<ProjectionExpression> projections = [.. input.Projection];
+        OpenEdgeApplyJoinColumns columns = new OpenEdgeApplyJoinColumns(alias, locals, projections);
+        SqlExpression? filter = null;
+        SqlExpression? lifted = null;
+        foreach (SqlExpression term in Conjuncts(predicate))
+        {
+            if (IsLocal(term, locals))
+            {
+                filter = filter == null ? term : sql.AndAlso(filter, term);
+                continue;
+            }
+
+            if (PartitionKey(term, locals, parents, sql) == null)
+            {
+                return collection;
+            }
+
+            SqlExpression match = (SqlExpression)columns.Visit(term);
+            lifted = lifted == null ? match : sql.AndAlso(lifted, match);
+        }
+
+        if (lifted == null)
+        {
+            return collection;
+        }
+
+        TableExpressionBase[] tables = [.. collection.Tables];
+        tables[0] = input.Update(input.Tables, filter, [], null, projections, [], null, null);
+        SqlExpression outer = collection.Predicate == null ? lifted : sql.AndAlso(collection.Predicate, lifted);
+        return collection.Update(tables, outer, collection.GroupBy, null, collection.Projection, [], null, null);
     }
 
     private static SelectExpression RewriteCollection(SelectExpression select, int index, SelectExpression collection,
@@ -76,6 +132,12 @@ internal static class OpenEdgeCorrelatedApply
                         Operand: ColumnExpression presence }, Result: ColumnExpression ancestor }]
                 } && parents.Contains(ancestor.TableAlias) && locals.Contains(presence.TableAlias))
             {
+                if (collection.IsDistinct)
+                {
+                    // A varying marker could distinguish equal ancestor values.
+                    return select;
+                }
+
                 // A nested optional join has already marked an absent child.
                 // Carry that marker through this scope, including an absent parent.
                 projections.Add(projection.Update(presence));
@@ -171,16 +233,16 @@ internal static class OpenEdgeCorrelatedApply
                 continue;
             }
 
-            // A group must never be split by a non-equality correlation. Each
-            // additional grouping key must be constant for this parent.
-            if (grouped && !IsLocal(term, parents))
+            // Neither GROUP BY nor DISTINCT may be split by a range predicate.
+            // Each additional projected key must be constant for this parent.
+            if ((grouped || collection.IsDistinct) && !IsLocal(term, parents))
             {
                 if (PartitionKey(term, locals, parents, sql) is not { } partition)
                 {
                     return select;
                 }
 
-                if (!groups.Contains(partition))
+                if (grouped && !groups.Contains(partition))
                 {
                     groups.Add(partition);
                 }

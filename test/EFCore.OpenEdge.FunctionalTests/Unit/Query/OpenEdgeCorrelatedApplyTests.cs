@@ -65,6 +65,58 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.Contains("COUNT(*)", sql);
     }
 
+    /// <summary>A computed grouping key needs the customer key on both sides of the derived table.</summary>
+    [Fact]
+    public void GroupsComputedValuesWithinEachCustomer()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Totals = customer.Orders.GroupBy(order => order.Status.Length)
+                .Select(group => new { group.Key, Count = group.Count() }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("LENGTH(", sql);
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Matches(@"GROUP BY [^\r\n]+, ""\w+""\.""oe_join_\d+""", sql);
+    }
+
+    /// <summary>Customers buying the same product must have independent distinct sets.</summary>
+    [Fact]
+    public void PartitionsDistinctProductsByCustomer()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Products = customer.Orders.SelectMany(order => order.OrderItems)
+                .Select(item => item.ProductId).Distinct().ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Matches(@"SELECT DISTINCT ""\w+""\.""ProductId"", ""\w+""\.""CustomerId""", sql);
+    }
+
+    /// <summary>Adding a varying key to DISTINCT would produce repeated values for a single customer.</summary>
+    [Fact]
+    public void DoesNotPartitionDistinctOnARange()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Select(customer => new
+        {
+            customer.Id,
+            Statuses = context.Orders.Where(order => order.CustomerId < customer.Id)
+                .Select(order => order.Status).Distinct().ToList()
+        }).ToQueryString();
+
+        Assert.Contains("SELECT DISTINCT", sql);
+        Assert.DoesNotContain("\"oe_join_", sql);
+    }
+
     /// <summary>A key-constrained Any finds at most one order and cannot duplicate the customer.</summary>
     [Fact]
     public void JoinsAnExistenceLookupBoundByTheEntirePrimaryKey()
