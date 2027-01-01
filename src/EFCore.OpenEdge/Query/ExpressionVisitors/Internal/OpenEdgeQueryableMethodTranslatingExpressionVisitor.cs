@@ -29,6 +29,17 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
         => new OpenEdgeQueryableMethodTranslatingExpressionVisitor(this);
 
+    protected override Expression VisitExtension(Expression extensionExpression)
+    {
+        Expression translated = base.VisitExtension(extensionExpression);
+        if (translated is ShapedQueryExpression { QueryExpression: SelectExpression select })
+        {
+            OpenEdgeFunctionView.ApplyFilters(select, base.RelationalDependencies.SqlExpressionFactory);
+        }
+
+        return translated;
+    }
+
     protected override bool IsNaturallyOrdered(SelectExpression selectExpression)
     {
         // The ordinal added by EF carries the original array order. Any other

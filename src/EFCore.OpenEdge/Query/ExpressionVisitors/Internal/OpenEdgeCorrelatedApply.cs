@@ -168,7 +168,8 @@ internal static class OpenEdgeCorrelatedApply
             on = on == null ? term : sql.AndAlso(on, term);
         }
 
-        if (on == null || !IsLocal(on, new HashSet<string>([.. locals, .. parents], StringComparer.OrdinalIgnoreCase)))
+        if (on == null || !IsLocal(on, new HashSet<string>([.. locals, .. parents], StringComparer.OrdinalIgnoreCase),
+                joinPredicate: !grouped))
         {
             return select;
         }
@@ -188,9 +189,48 @@ internal static class OpenEdgeCorrelatedApply
         SelectExpression derived = collection.Update(sources, filter, groups, null, projections, [], null, null);
         TableExpressionBase[] tables = [.. select.Tables];
         tables[index] = optional ? new LeftJoinExpression(derived, match) : new InnerJoinExpression(derived, match);
+        IReadOnlyList<OrderingExpression> orderings = CompleteViewOrdering(select, derived, match, sql);
         SelectExpression result = select.Update(tables, select.Predicate, select.GroupBy, select.Having,
-            select.Projection, select.Orderings, select.Offset, select.Limit);
+            select.Projection, orderings, select.Offset, select.Limit);
         return lifted.Count == 0 ? result : new OpenEdgeApplyLiftedColumns(alias, lifted).Rewrite(result);
+    }
+
+    private static IReadOnlyList<OrderingExpression> CompleteViewOrdering(
+        SelectExpression select, SelectExpression view, SqlExpression match, ISqlExpressionFactory sql)
+    {
+        if (select is not { Alias: null, IsDistinct: false, GroupBy.Count: 0, Offset: null, Limit: null, Orderings.Count: > 0 }
+            || view is not { GroupBy.Count: 0, Tables: [TableValuedFunctionExpression { IsBuiltIn: false, Arguments.Count: 0 }] })
+        {
+            return select.Orderings;
+        }
+
+        // A join can interleave rows from different invocations of the view.
+        // Break ties only with projected correlation keys, after all explicit terms.
+        List<OrderingExpression>? completed = null;
+        foreach (SqlExpression term in Conjuncts(match))
+        {
+            if (Equality(term, sql) is not { Left: ColumnExpression left, Right: ColumnExpression right }
+                || left.TableAlias == right.TableAlias)
+            {
+                continue;
+            }
+
+            ColumnExpression key = left.TableAlias == view.Alias ? left : right;
+            ColumnExpression? projected = select.Projection.Select(item => item.Expression).OfType<ColumnExpression>()
+                .FirstOrDefault(column => column.TableAlias == view.Alias && column.Name == key.Name);
+            if (key.TableAlias != view.Alias || projected == null || (completed ?? select.Orderings).Any(order =>
+                    order.Expression is ColumnExpression column
+                    && (column.TableAlias == left.TableAlias && column.Name == left.Name
+                        || column.TableAlias == right.TableAlias && column.Name == right.Name)))
+            {
+                continue;
+            }
+
+            completed ??= [.. select.Orderings];
+            completed.Add(new OrderingExpression(projected, ascending: true));
+        }
+
+        return completed ?? select.Orderings;
     }
 
     private static SelectExpression LiftInnerJoins(SelectExpression collection, HashSet<string> locals,
@@ -236,6 +276,9 @@ internal static class OpenEdgeCorrelatedApply
         => source switch
         {
             TableExpression => true,
+            // A parameterless mapped function reads a view. All correlations
+            // from filtered view mappings are already in the WHERE predicate.
+            TableValuedFunctionExpression { IsBuiltIn: false, Arguments.Count: 0 } => true,
             SelectExpression derived => IsClosedQuery(derived, []),
             SetOperationBase set => IsClosedQuery(set.Source1, []) && IsClosedQuery(set.Source2, []),
             _ => false
@@ -275,17 +318,27 @@ internal static class OpenEdgeCorrelatedApply
         return true;
     }
 
-    private static bool IsLocal(SqlExpression expression, HashSet<string> aliases)
+    private static bool IsLocal(SqlExpression expression, HashSet<string> aliases, bool joinPredicate = false)
         => expression switch
         {
             ColumnExpression column => aliases.Contains(column.TableAlias),
             SqlConstantExpression or SqlParameterExpression => true,
-            SqlUnaryExpression unary => IsLocal(unary.Operand, aliases),
-            SqlBinaryExpression binary => IsLocal(binary.Left, aliases) && IsLocal(binary.Right, aliases),
+            SqlUnaryExpression unary => IsLocal(unary.Operand, aliases, joinPredicate),
+            SqlBinaryExpression binary => IsLocal(binary.Left, aliases, joinPredicate)
+                && IsLocal(binary.Right, aliases, joinPredicate),
+            // View filters can use a scalar UDF or a Boolean argument represented
+            // by CASE. Keep both in ON and verify every input belongs to this join.
+            SqlFunctionExpression { IsBuiltIn: false, Instance: null, Arguments: { } arguments } when joinPredicate
+                => arguments.All(argument => IsLocal(argument, aliases, joinPredicate: true)),
+            CaseExpression conditional when joinPredicate
+                => (conditional.Operand == null || IsLocal(conditional.Operand, aliases, joinPredicate: true))
+                && (conditional.ElseResult == null || IsLocal(conditional.ElseResult, aliases, joinPredicate: true))
+                && conditional.WhenClauses.All(branch => IsLocal(branch.Test, aliases, joinPredicate: true)
+                    && IsLocal(branch.Result, aliases, joinPredicate: true)),
             CaseExpression { Operand: null, ElseResult: null or SqlConstantExpression { Value: null },
                 WhenClauses: [CaseWhenClause clause] } => IsLocal(clause.Test, aliases) && IsLocal(clause.Result, aliases),
-            SqlFunctionExpression { IsBuiltIn: true, Name: "LENGTH", Arguments: [SqlExpression value] }
-                => IsLocal(value, aliases),
+            SqlFunctionExpression { IsBuiltIn: true, Name: "LENGTH" or "YEAR", Arguments: [SqlExpression value] }
+                => IsLocal(value, aliases, joinPredicate),
             _ => false
         };
 

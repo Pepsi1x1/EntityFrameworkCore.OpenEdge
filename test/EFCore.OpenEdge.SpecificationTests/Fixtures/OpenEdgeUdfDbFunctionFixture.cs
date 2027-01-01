@@ -51,6 +51,22 @@ public sealed class OpenEdgeUdfDbFunctionFixture : UdfDbFunctionTestBase<OpenEdg
             {
                 function.Schema = modelBuilder.Model.GetDefaultSchema();
             }
+            else if (function.Name is "GetCustomerOrderCountByYear" or "GetOrdersWithMultipleProducts")
+            {
+                modelBuilder.HasDbFunction(function.MethodInfo!).HasOpenEdgeViewFilters("CustomerId");
+            }
+            else if (function.Name == "GetTopSellingProductsForCustomer")
+            {
+                modelBuilder.HasDbFunction(function.MethodInfo!)
+                    .HasName("TopProductsByCustomer")
+                    .HasOpenEdgeViewFilters("CustomerId");
+            }
+            else if (function.Name == "GetCustomerOrderCountByYearOnlyFrom2000")
+            {
+                modelBuilder.HasDbFunction(function.MethodInfo!)
+                    .HasName("CustomerReportByYear")
+                    .HasOpenEdgeViewFilters("CustomerId", "OnlyFrom2000");
+            }
         }
     }
 

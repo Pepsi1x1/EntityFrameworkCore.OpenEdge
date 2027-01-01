@@ -111,7 +111,18 @@ The database foreign key remains restrictive. Direct SQL and `ExecuteDelete` byp
 
 ### Querying a view through a mapped function
 
-OpenEdge SQL functions return scalar values. For a parameterless table-valued function mapped with `HasDbFunction` or `ToFunction`, create a view with the same name, schema and result columns. The provider queries that view directly and leaves its creation to your deployment. Built-in functions and functions with parameters keep their call syntax. OpenEdge does not support native parameterized table-valued functions.
+OpenEdge SQL functions return scalar values. For a parameterless table-valued function mapped with `HasDbFunction` or `ToFunction`, deploy a view with the same name, schema and result columns. The provider queries that view directly.
+
+For a parameterized function whose arguments select rows by equality, use `HasOpenEdgeViewFilters` with one view column per argument in declaration order.
+
+```csharp
+modelBuilder.HasDbFunction(typeof(SalesContext).GetMethod(nameof(SalesContext.Inventory))!)
+    .HasSchema("Sales")
+    .HasName("WarehouseInventory")
+    .HasOpenEdgeViewFilters("WarehouseId", "Category");
+```
+
+Here `context.Inventory(7, "Parts")` queries the `Sales.WarehouseInventory` view for rows matching both filters. The view must expose the filter columns even when the result type omits them. Use this mapping only when the view can represent all required argument combinations. Built-ins and unconfigured parameterized functions keep their call syntax. OpenEdge does not support native parameterized table-valued functions.
 
 ### Indexed byte reads
 

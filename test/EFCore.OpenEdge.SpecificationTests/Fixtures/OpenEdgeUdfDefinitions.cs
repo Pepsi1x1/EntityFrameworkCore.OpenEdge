@@ -147,5 +147,38 @@ internal static class OpenEdgeUdfDefinitions
                    OR (p."AmountSold" = s."AmountSold" AND p."ProductId" < s."ProductId")
             ) < 2
             """;
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."TopProductsByCustomer" ("CustomerId", "ProductId", "AmountSold") AS
+            SELECT o."CustomerId", i."ProductId", CAST(SUM(i."Quantity") AS INTEGER)
+            FROM "{{owner}}"."Orders" o INNER JOIN "{{owner}}"."LineItem" i ON i."OrderId" = o."Id"
+            GROUP BY o."CustomerId", i."ProductId"
+            """;
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."GetOrdersWithMultipleProducts" ("OrderId", "CustomerId", "OrderDate") AS
+            SELECT o."Id", o."CustomerId", o."OrderDate"
+            FROM "{{owner}}"."Orders" o INNER JOIN "{{owner}}"."LineItem" i ON i."OrderId" = o."Id"
+            GROUP BY o."Id", o."CustomerId", o."OrderDate"
+            HAVING COUNT(i."ProductId") > 1
+            """;
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."GetCustomerOrderCountByYear" ("CustomerId", "Year", "Count") AS
+            SELECT "CustomerId", CAST(YEAR("OrderDate") AS INTEGER), CAST(COUNT(*) AS INTEGER)
+            FROM "{{owner}}"."Orders"
+            GROUP BY "CustomerId", YEAR("OrderDate")
+            """;
+
+        // EF's UdfDbFunctionSqlServerTests defines the two-argument function using
+        // customer 1's orders and labels each result with the requested customer ID.
+        // Both Boolean choices are exposed so a correlated argument can select one.
+        yield return $$"""
+            CREATE VIEW "{{owner}}"."CustomerReportByYear" ("CustomerId", "Year", "Count", "OnlyFrom2000") AS
+            SELECT c."Id", r."Year", r."Count", 0
+            FROM "{{owner}}"."Customers" c CROSS JOIN "{{owner}}"."GetCustomerOrderCountByYear" r
+            WHERE r."CustomerId" = 1
+            UNION ALL
+            SELECT c."Id", r."Year", r."Count", 1
+            FROM "{{owner}}"."Customers" c CROSS JOIN "{{owner}}"."GetCustomerOrderCountByYear" r
+            WHERE r."CustomerId" = 1 AND r."Year" = 2000
+            """;
     }
 }

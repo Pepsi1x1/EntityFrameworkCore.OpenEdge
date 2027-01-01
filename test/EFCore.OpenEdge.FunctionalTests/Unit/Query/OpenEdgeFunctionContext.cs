@@ -19,6 +19,26 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
         public IQueryable<StorageRow> ItemsByGroup(int groupId)
             => this.FromExpression(() => this.ItemsByGroup(groupId));
 
+        /// <summary>Filters the view by a column outside its projected type.</summary>
+        [DbFunction(Schema = "Sales")]
+        public IQueryable<StorageRow> WarehouseItems(short warehouseId)
+            => this.FromExpression(() => this.WarehouseItems(warehouseId));
+
+        /// <summary>Filters a view by two differently typed arguments.</summary>
+        [DbFunction(Schema = "Sales")]
+        public IQueryable<StorageRow> Inventory(short warehouseId, string category)
+            => this.FromExpression(() => this.Inventory(warehouseId, category));
+
+        /// <summary>Computes the filter argument from an outer row.</summary>
+        [DbFunction(Schema = "Sales")]
+        public static short NextWarehouse(short warehouseId)
+            => throw new NotSupportedException();
+
+        /// <summary>Filters a view by a Boolean argument.</summary>
+        [DbFunction(Schema = "Sales")]
+        public IQueryable<StorageRow> AvailableItems(short warehouseId, bool active)
+            => this.FromExpression(() => this.AvailableItems(warehouseId, active));
+
         /// <summary>Queries a parameterless built-in function.</summary>
         [DbFunction(IsBuiltIn = true)]
         public IQueryable<StorageRow> BuiltInRows()
@@ -33,6 +53,13 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query
         {
             base.OnModelCreating(modelBuilder);
             modelBuilder.Entity<StorageRow>().HasNoKey().ToFunction(nameof(ActiveItems));
+            modelBuilder.HasDbFunction(typeof(OpenEdgeFunctionContext).GetMethod(nameof(WarehouseItems))!)
+                .HasOpenEdgeViewFilters("WarehouseId");
+            modelBuilder.HasDbFunction(typeof(OpenEdgeFunctionContext).GetMethod(nameof(AvailableItems))!)
+                .HasOpenEdgeViewFilters("SmallInteger", "Active");
+            modelBuilder.HasDbFunction(typeof(OpenEdgeFunctionContext).GetMethod(nameof(Inventory))!)
+                .HasName("WarehouseInventory")
+                .HasOpenEdgeViewFilters("WarehouseId", "Category");
             modelBuilder.HasDbFunction(typeof(OpenEdgeFunctionContext).GetMethod(nameof(IsOrIsNotABC))!)
                 .HasTranslation(arguments =>
                 {
