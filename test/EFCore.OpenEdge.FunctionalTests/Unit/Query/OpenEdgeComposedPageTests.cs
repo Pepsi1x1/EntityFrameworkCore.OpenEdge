@@ -9,6 +9,65 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
 /// <summary>Checks the original page boundaries when a later sort or join can change the rows.</summary>
 public sealed class OpenEdgeComposedPageTests
 {
+    /// <summary>Each independent page keeps its filter, sort and limits before the grouped join.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GroupsAfterSelectingBothOrderedPages(bool customersFirst)
+    {
+        using ECommerceTestContext context = CreateContext();
+        IQueryable<Customer> customers = context.Customers.Where(customer => customer.Id != 4 && customer.Id != 7)
+            .OrderBy(customer => customer.City).Skip(10).Take(50);
+        IQueryable<Order> orders = context.Orders.Where(order => order.Id < 400).OrderBy(order => order.OrderDate).Take(100);
+        string sql = customersFirst
+            ? (from customer in customers
+               join order in orders on customer.Id equals order.CustomerId
+               where order.Id > 300
+               group order by order.CustomerId into grouped
+               select new { grouped.Key, Average = grouped.Average(order => order.Id) }).ToQueryString()
+            : (from order in orders
+               join customer in customers on order.CustomerId equals customer.Id
+               group order by customer.Id into grouped
+               select new { grouped.Key, Average = grouped.Average(order => order.Id) }).ToQueryString();
+
+        Assert.DoesNotContain("FETCH", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("ROW_NUMBER", sql);
+        Assert.Contains("\"oe_position\" > 10", sql);
+        Assert.Contains("\"oe_position\" <= 60", sql);
+        Assert.Contains("\"oe_position\" <= 100", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" NOT IN \\(4, 7\\)", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" < 400", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"City\" < ", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"OrderDate\" < ", sql);
+        Assert.Contains("GROUP BY", sql);
+        if (customersFirst)
+        {
+            Assert.Matches("(?s)\"oe_position\" <= 100.* ON .*WHERE .*\"Id\" > 300.*GROUP BY", sql);
+        }
+    }
+
+    /// <summary>A nonunique sort on an ordinary page keeps the user's original ordering without extra keys.</summary>
+    [Fact]
+    public void DoesNotChangeNonGroupedOrSinglePageOrdering()
+    {
+        using ECommerceTestContext context = CreateContext();
+        IQueryable<Customer> customers = context.Customers.OrderBy(customer => customer.City).Skip(10).Take(50);
+        IQueryable<Order> orders = context.Orders.OrderBy(order => order.OrderDate).Take(100);
+        string joined = (from customer in customers
+                         join order in orders on customer.Id equals order.CustomerId
+                         select new { Customer = customer.Id, Order = order.Id }).ToQueryString();
+        string grouped = (from customer in context.Customers
+                          join order in orders on customer.Id equals order.CustomerId
+                          group order by order.CustomerId into items
+                          select new { items.Key, Count = items.Count() }).ToQueryString();
+
+        Assert.DoesNotContain("oe_rank_", joined);
+        Assert.Contains("OFFSET 10", joined);
+        Assert.DoesNotContain("oe_rank_", grouped);
+        Assert.Contains("FETCH FIRST 100", grouped);
+    }
+
     /// <summary>Last reverses the order only after selecting the original page.</summary>
     [Theory]
     [InlineData(true, "> 20")]

@@ -26,6 +26,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
             rewritten = RestrictFirstPair(rewritten);
+            bool groupedPair = IsGroupedPagePair(rewritten);
             // OpenEdge can apply a join, filter or new sort before a derived FETCH.
             // Restrict each independent page in its own scope before composing it.
             TableExpressionBase[]? tables = null;
@@ -41,7 +42,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                         when table is CrossJoinExpression || select.Tables[i] is InnerJoinExpression or LeftJoinExpression => source,
                     _ => null
                 };
-                if (page == null || !IsOrderedParentPage(page))
+                if (page == null || !groupedPair && !IsOrderedParentPage(page))
                 {
                     continue;
                 }
@@ -144,7 +145,37 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             return false;
         }
 
-        private static bool IsOrderedParentPage(SelectExpression parent)
+        private static bool IsGroupedPagePair(SelectExpression select)
+        {
+            // OpenEdge can apply the independent row limits after joining and
+            // grouping. Rank both inputs first, keeping each filter in its own scope.
+            if (select is not
+                {
+                    GroupBy: [ColumnExpression key], IsDistinct: false, Having: null, Limit: null, Offset: null,
+                    Tables:
+                    [
+                        SelectExpression first,
+                        InnerJoinExpression
+                        {
+                            Table: SelectExpression second,
+                            JoinPredicate: SqlBinaryExpression
+                            {
+                                OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+                            }
+                        }
+                    ]
+                }
+                || !key.Equals(left) && !key.Equals(right)
+                || !(left.TableAlias == first.Alias && right.TableAlias == second.Alias
+                    || right.TableAlias == first.Alias && left.TableAlias == second.Alias))
+            {
+                return false;
+            }
+
+            return IsOrderedParentPage(first, groupedJoin: true) && IsOrderedParentPage(second, groupedJoin: true);
+        }
+
+        private static bool IsOrderedParentPage(SelectExpression parent, bool groupedJoin = false)
         {
             if (parent.Tables is not [TableExpression { Table: ITable { PrimaryKey: { } key } } table]
                 || parent.IsDistinct || parent.GroupBy.Count != 0 || parent.Projection.Count == 0
@@ -154,6 +185,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 || !IsLocal(parent, parent, parent.Predicate, parent: null))
             {
                 return false;
+            }
+
+            if (groupedJoin)
+            {
+                // The grouped result has no row order to preserve. The rank builder
+                // uses the complete primary key to break ties within each ordered input.
+                return parent.Limit is SqlConstantExpression { Value: int and > 0 } && parent.Orderings.Count > 0;
             }
 
             // Do not introduce tie-breakers that were absent from the root query.
@@ -602,6 +640,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 null or SqlConstantExpression or SqlParameterExpression => true,
                 ColumnExpression column => aliases.Contains(column.TableAlias),
                 JsonScalarExpression { Path.Count: 0 } document => IsLocal(document.Json, aliases),
+                InExpression { Subquery: null, Item: ColumnExpression column, Values: { } values }
+                    => aliases.Contains(column.TableAlias) && values.All(value => value is SqlConstantExpression or SqlParameterExpression),
                 CaseExpression guarded => IsLocalColumn(guarded, aliases),
                 SqlBinaryExpression binary => IsLocal(binary.Left, aliases) && IsLocal(binary.Right, aliases),
                 SqlUnaryExpression unary => IsLocal(unary.Operand, aliases),
