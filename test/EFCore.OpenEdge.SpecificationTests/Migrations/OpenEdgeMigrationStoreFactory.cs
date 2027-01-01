@@ -15,7 +15,9 @@ internal sealed class OpenEdgeMigrationStoreFactory : RelationalTestStoreFactory
 
     /// <inheritdoc />
     public override TestStore GetOrCreate(string storeName)
-        => OpenEdgeTestStoreFactory.Instance.GetOrCreate(storeName);
+        // Infrastructure contexts use a connection string, including parallel
+        // migrations. Release the extra store session after initialization.
+        => OpenEdgeTestStoreFactory.OpenOnDemand.GetOrCreate(storeName);
 
     /// <inheritdoc />
     public override IServiceCollection AddProviderServices(IServiceCollection serviceCollection)
