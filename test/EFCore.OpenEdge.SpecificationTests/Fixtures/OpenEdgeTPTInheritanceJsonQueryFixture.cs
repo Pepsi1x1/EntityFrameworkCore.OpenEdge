@@ -1,4 +1,5 @@
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestUtilities;
 
 namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
@@ -7,4 +8,15 @@ namespace EFCore.OpenEdge.SpecificationTests.Fixtures;
 public sealed class OpenEdgeTPTInheritanceJsonQueryFixture : Microsoft.EntityFrameworkCore.Query.Inheritance.TPTInheritanceJsonQueryRelationalFixtureBase
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
+
+    /// <inheritdoc />
+    public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
+        => OpenEdgeJsonStorage.AddLookup(base.AddOptions(builder));
+
+    /// <inheritdoc />
+    protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
+    {
+        base.OnModelCreating(modelBuilder, context);
+        OpenEdgeJsonStorage.Configure(modelBuilder);
+    }
 }
