@@ -1,6 +1,7 @@
 // JSON seed data adapted from dotnet/efcore v11.0.1, JsonQuerySqliteTest.cs.
 // Copyright (c) .NET Foundation and Contributors. See EFCore-LICENSE.txt.
 using System.Threading.Tasks;
+using EFCore.OpenEdge.SpecificationTests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -10,8 +11,23 @@ namespace EFCore.OpenEdge.SpecificationTests.Query;
 public sealed class JsonQueryOpenEdgeTest(OpenEdgeJsonQueryFixture fixture)
     : JsonQueryRelationalTestBase<OpenEdgeJsonQueryFixture>(fixture)
 {
+    /// <inheritdoc />
+    protected override void OnModelCreating21006(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating21006(modelBuilder);
+        OpenEdgeJsonStorage.Configure(modelBuilder);
+    }
+
+    /// <inheritdoc />
+    protected override void OnModelCreating30028(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating30028(modelBuilder);
+        OpenEdgeJsonStorage.Configure(modelBuilder);
+    }
+
     protected override async Task Seed21006(Context21006 context)
     {
+        await OpenEdgeJsonStorage.InstallAsync(context);
         await base.Seed21006(context);
         // missing scalar on top level
         await context.Database.ExecuteSqlAsync(
@@ -80,6 +96,7 @@ VALUES(3, '{ "NonNullableScalar" : 30 }', '[{ "NonNullableScalar" : 10001 }]')
     }
     protected override async Task Seed30028(DbContext ctx)
     {
+        await OpenEdgeJsonStorage.InstallAsync(ctx);
         // complete
         await ctx.Database.ExecuteSqlAsync(
             $$$$"""
