@@ -94,6 +94,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 nameof(TimeOnly.Add) when type == typeof(TimeOnly) =>
                     this.CombineDateAndTime(instance, argument),
                 nameof(DateOnly.AddYears) => this.AddInterval("SQL_TSI_YEAR", argument, instance),
+                nameof(DateTime.AddMonths) when type == typeof(DateTime) => this.AddMonths(instance, argument),
                 nameof(DateOnly.AddMonths) => this.AddInterval("SQL_TSI_MONTH", argument, instance),
                 nameof(DateOnly.AddDays) when type == typeof(DateOnly) =>
                     this.AddInterval("SQL_TSI_DAY", argument, instance),
@@ -120,6 +121,30 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             CaseWhenClause lessThan = new CaseWhenClause(less, lower);
             CaseWhenClause equalTo = new CaseWhenClause(equal, zero);
             return sql.Case([lessThan, equalTo], higher);
+        }
+
+        private SqlExpression AddMonths(SqlExpression timestamp, SqlExpression months)
+        {
+            // OpenEdge maps the last day of one month to the last day of the next.
+            // Shift from day one to keep the clock intact, then clamp only when
+            // the requested day does not exist in the destination month.
+            SqlExpression one = sql.Constant(1);
+            SqlExpression day = this.DayOfMonth(timestamp);
+            SqlExpression toFirst = sql.Subtract(one, day);
+            SqlExpression first = this.AddInterval("SQL_TSI_DAY", toFirst, timestamp);
+            SqlExpression target = this.AddInterval("SQL_TSI_MONTH", months, first);
+            SqlExpression date = sql.Convert(target, typeof(DateOnly));
+            SqlExpression last = sql.Function("LAST_DAY", [date], true, [true], typeof(DateOnly));
+            SqlExpression length = this.DayOfMonth(last);
+            SqlExpression clamped = sql.Function("LEAST", [day, length], true, [true, true], typeof(int));
+            SqlExpression offset = sql.Subtract(clamped, one);
+            return this.AddInterval("SQL_TSI_DAY", offset, target);
+        }
+
+        private SqlExpression DayOfMonth(SqlExpression date)
+        {
+            SqlExpression day = sql.Function("DAYOFMONTH", [date], true, [true], typeof(short));
+            return sql.Convert(day, typeof(int));
         }
 
         private SqlExpression CombineDateAndTime(SqlExpression date, SqlExpression time)
