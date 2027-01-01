@@ -12,15 +12,33 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
     /// <summary>Maps named raw SQL parameters to ODBC's positional bindings without interpolating values.</summary>
     internal static class OpenEdgeParameterBinder
     {
+        private static bool HasOutputSize(DbParameter parameter)
+        {
+            if (parameter.Size == 0)
+            {
+                return false;
+            }
+
+            // OdbcParameter.Size reports the input length when no size has been set. Inspect
+            // a copy without the input to distinguish that fallback from a caller's buffer size.
+            if (parameter.Value is string value && parameter.Size == value.Length && parameter is ICloneable cloneable)
+            {
+                DbParameter copy = (DbParameter)cloneable.Clone();
+                copy.Value = DBNull.Value;
+                return copy.Size != 0;
+            }
+
+            return true;
+        }
+
         internal static void Bind(DbCommand command)
         {
             foreach (DbParameter parameter in command.Parameters)
             {
-                // ODBC needs an output buffer even when the input value is NULL. Keep
-                // explicit sizes supplied by the caller or the underlying type mapping.
+                // ODBC needs an explicit output buffer even if a string input has a value.
                 if (parameter.Direction is ParameterDirection.Output or ParameterDirection.InputOutput
-                    && parameter.Size == 0
-                    && parameter.DbType is DbType.String or DbType.AnsiString or DbType.StringFixedLength or DbType.AnsiStringFixedLength)
+                    && parameter.DbType is DbType.String or DbType.AnsiString or DbType.StringFixedLength or DbType.AnsiStringFixedLength
+                    && !HasOutputSize(parameter))
                 {
                     parameter.Size = OpenEdgeTypeMappingSource.VARCHAR_MAX_SIZE;
                 }

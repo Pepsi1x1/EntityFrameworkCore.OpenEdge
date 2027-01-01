@@ -102,10 +102,19 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             OdbcParameter first = new OdbcParameter("first", OdbcType.VarChar) { Direction = ParameterDirection.Output };
             OdbcParameter second = new OdbcParameter("second", OdbcType.VarChar, 25) { Direction = ParameterDirection.InputOutput };
 
-            using DbCommand command = CreateCommand(context, "CALL Proc(?, ?)", first, second);
+            OdbcParameter inferred = new OdbcParameter("inferred", "name") { Direction = ParameterDirection.InputOutput };
+            OdbcParameter sized = new OdbcParameter("sized", OdbcType.VarChar, 4)
+            {
+                Direction = ParameterDirection.InputOutput,
+                Value = "name"
+            };
+            using DbCommand command = CreateCommand(context, "CALL Proc(?, ?, ?, ?)", first, second, inferred, sized);
 
             Assert.Equal(31995, command.Parameters[0].Size);
             Assert.Equal(25, command.Parameters[1].Size);
+            Assert.Equal(31995, command.Parameters[2].Size);
+            Assert.Equal(4, command.Parameters[3].Size);
+            Assert.Equal("name", inferred.Value);
         }
 
         private static DbCommand CreateCommand(DbContext context, string sql, params object[] parameters)
