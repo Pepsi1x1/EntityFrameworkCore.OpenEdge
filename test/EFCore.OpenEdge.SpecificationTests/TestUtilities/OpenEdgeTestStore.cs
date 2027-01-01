@@ -17,10 +17,13 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
     public sealed class OpenEdgeTestStore : RelationalTestStore
     {
         private readonly OpenEdgeTestSchema schema;
+        private readonly bool openOnDemand;
 
-        internal OpenEdgeTestStore(string name, bool shared)
+        internal OpenEdgeTestStore(string name, bool shared, bool openOnDemand = false)
             : base(name, shared, new OdbcConnection(OpenEdgeTestDatabase.GetConnectionString()))
         {
+            this.openOnDemand = openOnDemand;
+
             // Store names can exceed the identifier limit. The hash makes short, stable owner names.
             string identity = shared ? name : Guid.NewGuid().ToString("N");
             byte[] bytes = Encoding.UTF8.GetBytes(identity);
@@ -29,8 +32,10 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
             this.schema = new OpenEdgeTestSchema($"EFSPEC_{suffix}");
         }
 
+        internal string SchemaName => this.schema.Name;
+
         /// <inheritdoc />
-        public override Task<TestStore> InitializeAsync(
+        public override async Task<TestStore> InitializeAsync(
             IServiceProvider? serviceProvider,
             Func<DbContext>? createContext,
             Func<DbContext, Task>? seed = null,
@@ -48,7 +53,16 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
                 OdbcConnection.ReleaseObjectPool();
             }
 
-            return base.InitializeAsync(serviceProvider, createContext, seed, clean);
+            TestStore store = await base.InitializeAsync(serviceProvider, createContext, seed, clean);
+            if (this.openOnDemand)
+            {
+                // An idle shared session can leave OpenEdge schema notifications pending
+                // until DDL commits on the fixture's nonshared store fail. EF reopens this
+                // connection for each operation and the interceptor restores its owner.
+                this.CloseConnection();
+            }
+
+            return store;
         }
 
         /// <inheritdoc />

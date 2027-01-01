@@ -8,11 +8,17 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
     /// <summary>Connects EF Core's relational specification fixtures to OpenEdge.</summary>
     public sealed class OpenEdgeTestStoreFactory : RelationalTestStoreFactory
     {
-        /// <summary>Gets the shared factory for the specification tests.</summary>
-        public static OpenEdgeTestStoreFactory Instance { get; } = new OpenEdgeTestStoreFactory();
+        private readonly bool openSharedOnDemand;
 
-        private OpenEdgeTestStoreFactory()
+        /// <summary>Gets the shared factory for the specification tests.</summary>
+        public static OpenEdgeTestStoreFactory Instance { get; } = new OpenEdgeTestStoreFactory(openSharedOnDemand: false);
+
+        /// <summary>Releases the shared session between queries while the fixture builds independent models.</summary>
+        internal static OpenEdgeTestStoreFactory OpenOnDemand { get; } = new OpenEdgeTestStoreFactory(openSharedOnDemand: true);
+
+        private OpenEdgeTestStoreFactory(bool openSharedOnDemand)
         {
+            this.openSharedOnDemand = openSharedOnDemand;
         }
 
         /// <inheritdoc />
@@ -21,7 +27,7 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
 
         /// <inheritdoc />
         public override TestStore GetOrCreate(string storeName)
-            => new OpenEdgeTestStore(storeName, shared: true);
+            => new OpenEdgeTestStore(storeName, shared: true, openOnDemand: this.openSharedOnDemand);
 
         /// <inheritdoc />
         public override IServiceCollection AddProviderServices(IServiceCollection serviceCollection)
