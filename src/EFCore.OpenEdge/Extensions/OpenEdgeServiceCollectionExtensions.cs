@@ -46,6 +46,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IRelationalDatabaseCreator, OpenEdgeDatabaseCreator>()
                 .TryAdd<IRelationalTransactionFactory, OpenEdgeTransactionFactory>()
                 .TryAdd<IMigrationsSqlGenerator, OpenEdgeMigrationsSqlGenerator>()
+                .TryAdd<IInterceptor, OpenEdgeMigrationCommentInterceptor>()
                 .TryAdd<IHistoryRepository, OpenEdgeHistoryRepository>()
 
                 .TryAdd<IQueryCompilationContextFactory, OpenEdgeQueryCompilationContextFactory>()

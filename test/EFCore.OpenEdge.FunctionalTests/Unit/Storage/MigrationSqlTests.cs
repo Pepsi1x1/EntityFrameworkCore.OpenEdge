@@ -38,6 +38,46 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
                 Migration.InitialDatabase, InitialOpenEdgeMigration.ID, MigrationsSqlGenerationOptions.Idempotent));
         }
 
+        /// <summary>Standalone comments are available to both script writers and runtime command diagnostics.</summary>
+        [Theory]
+        [InlineData("-- I <3 DDL")]
+        [InlineData("-- Fragment ends with a semicolon;")]
+        [InlineData("  -- A note\r\n /* A second\nnote */\n-- End")]
+        [InlineData("/* Standalone */")]
+        public void PreservesStandaloneCommentsInCommandsAndScripts(string sql)
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            SqlOperation comment = new SqlOperation { Sql = sql };
+            MigrationCommand runtime = Assert.Single(generator.Generate([comment]));
+            Assert.Equal(sql, runtime.CommandText);
+
+            MigrationCommand script = Assert.Single(generator.Generate([comment], options: MigrationsSqlGenerationOptions.Script));
+            Assert.Equal(sql, script.CommandText);
+        }
+
+        /// <summary>Real SQL and malformed input must reach the driver with the requested transaction behavior.</summary>
+        [Theory]
+        [InlineData("-- A note\nUPDATE Items SET Name = '-- text'")]
+        [InlineData("/* A note */ DELETE FROM Items")]
+        [InlineData("-- A note\r/* Unclosed")]
+        [InlineData("/*/")]
+        public void PreservesCommandsWithComments(string sql)
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            SqlOperation comment = new SqlOperation { Sql = "-- A separate note" };
+            SqlOperation statement = new SqlOperation { Sql = sql, SuppressTransaction = true };
+
+            Assert.Collection(generator.Generate([comment, statement]),
+                first => Assert.Equal(comment.Sql, first.CommandText),
+                second =>
+                {
+                    Assert.Equal(sql, second.CommandText);
+                    Assert.True(second.TransactionSuppressed);
+                });
+        }
+
         /// <summary>Comments are separate DDL statements and use SQL literal escaping even across line breaks.</summary>
         [Fact]
         public void CreatesAndClearsDescriptions()

@@ -521,7 +521,10 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
 
         protected override void Generate(SqlOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
-            string sql = operation.Sql.TrimEnd().TrimEnd(';');
+            // A trailing semicolon can be part of a line comment. Keep comments intact for scripts and diagnostics.
+            string sql = OpenEdgeMigrationSql.IsCommentOnly(operation.Sql)
+                ? operation.Sql
+                : operation.Sql.TrimEnd().TrimEnd(';');
             builder.Append(sql);
             base.EndStatement(builder, operation.SuppressTransaction);
         }
