@@ -23,7 +23,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
             // Type.GetTypeCode reports an enum's backing type. Leave enum names
             // and nullable fallbacks to EF's converter-aware EnumMethodTranslator.
             if (instance != null && method.Name == nameof(object.ToString) && arguments.Count == 0
-                && !instance.Type.IsEnum && IsNumeric(instance.Type))
+                && !instance.Type.IsEnum && (IsNumeric(instance.Type)
+                    || Type.GetTypeCode(instance.Type) is TypeCode.SByte or TypeCode.UInt16 or TypeCode.UInt32 or TypeCode.UInt64))
             {
                 // Optional navigations and empty scalar queries can make an
                 // otherwise non-nullable numeric expression NULL on the server.

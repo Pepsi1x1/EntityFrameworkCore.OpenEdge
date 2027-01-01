@@ -48,14 +48,19 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
 
         internal SqlExpression Shift(SqlExpression timestamp, SqlExpression duration, bool subtract)
         {
-            // TIMESTAMPADD accepts signed 32-bit counts. Both the day count and
-            // the signed remainder fit even when the total milliseconds do not.
             SqlExpression milliseconds = this.DurationMilliseconds(duration);
             if (subtract)
             {
                 milliseconds = sql.Negate(milliseconds);
             }
 
+            return this.ShiftMilliseconds(timestamp, milliseconds);
+        }
+
+        internal SqlExpression ShiftMilliseconds(SqlExpression timestamp, SqlExpression milliseconds)
+        {
+            // TIMESTAMPADD accepts signed 32-bit counts. Both the day count and
+            // the signed remainder fit even when the total milliseconds do not.
             SqlExpression day = sql.Constant(TimeSpan.MillisecondsPerDay);
             SqlExpression days = sql.Divide(milliseconds, day);
             SqlExpression remainder = sql.Modulo(milliseconds, day);

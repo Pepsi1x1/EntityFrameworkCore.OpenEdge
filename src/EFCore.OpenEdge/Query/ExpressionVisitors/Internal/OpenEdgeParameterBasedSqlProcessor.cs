@@ -180,6 +180,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     PredicateJoinExpressionBase join => join.Update(
                         join.Table, OpenEdgeOrderedScalar.RewriteJoin(this.AsPredicate(join.JoinPredicate), sql)),
                     SqlBinaryExpression binary => this.ProcessBinary(binary),
+                    SqlUnaryExpression { OperatorType: ExpressionType.Convert } conversion
+                        => OpenEdgeScalarConversion.Rewrite(conversion, sql, mappings),
                     SqlUnaryExpression { OperatorType: ExpressionType.Not } unary
                         when unary.Type == typeof(bool) => this.ProcessNegation(unary),
                     CaseExpression conditional => this.ProcessCase(conditional),
@@ -348,6 +350,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             private SqlExpression ProcessBinary(SqlBinaryExpression binary)
             {
+                if (binary.Left.Type == typeof(DateTimeOffset) && binary.Right.Type == typeof(DateTimeOffset))
+                {
+                    return OpenEdgeScalarConversion.BindTimestamp(binary, sql);
+                }
+
                 if (binary.OperatorType is ExpressionType.AndAlso or ExpressionType.OrElse)
                 {
                     SqlExpression left = this.AsPredicate(binary.Left);

@@ -102,7 +102,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 nameof(DateTime.AddHours) => this.AddDuration("SQL_TSI_HOUR", 3600000, argument, instance),
                 nameof(DateTime.AddMinutes) => this.AddDuration("SQL_TSI_MINUTE", 60000, argument, instance),
                 nameof(DateTime.AddSeconds) => this.AddDuration("SQL_TSI_SECOND", 1000, argument, instance),
-                nameof(DateTime.AddMilliseconds) => this.AddInterval("SQL_TSI_FRAC_SECOND", argument, instance),
+                nameof(DateTime.AddMilliseconds) => this.AddMilliseconds(instance, argument),
                 _ => null
             };
 
@@ -170,6 +170,18 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal
                 "TIMESTAMPDIFF", [unit, midnight, time], true, [false, false, true], typeof(long));
 
             return this.AddInterval("SQL_TSI_FRAC_SECOND", milliseconds, date);
+        }
+
+        private SqlExpression AddMilliseconds(SqlExpression timestamp, SqlExpression amount)
+        {
+            if (amount is SqlConstantExpression { Value: double value } && value is >= int.MinValue and <= int.MaxValue)
+            {
+                return this.AddInterval("SQL_TSI_FRAC_SECOND", amount, timestamp);
+            }
+
+            OpenEdgeTimestampExpressions clock = new OpenEdgeTimestampExpressions(sql);
+            SqlExpression milliseconds = sql.Convert(amount, typeof(long));
+            return clock.ShiftMilliseconds(timestamp, milliseconds);
         }
 
         private SqlExpression AddDuration(string unit, int milliseconds, SqlExpression amount, SqlExpression timestamp)
