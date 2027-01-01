@@ -54,19 +54,22 @@ namespace EFCore.OpenEdge.FunctionalTests.Query
             SqlCapturingInterceptor interceptor = new SqlCapturingInterceptor();
             using ECommerceTestContext context = this.CreateContextWithSqlCapturing(interceptor);
 
-            _ = context.Customers
+            int[] ids = context.Customers
                 .Where(customer => context.Orders
                     .OrderBy(order => order.Id)
                     .Take(2)
                     .Any(order => order.CustomerId == customer.Id))
                 .OrderBy(customer => customer.Id)
                 .Take(5)
-                .ToList();
+                .Select(customer => customer.Id)
+                .ToArray();
 
+            Assert.Equal(new[] { 1, 2 }, ids);
             string sql = Assert.Single(interceptor.CapturedSql);
             Assert.DoesNotContain("FETCH FIRST ? ROWS", sql);
             Assert.DoesNotContain("FETCH NEXT ? ROWS", sql);
-            Assert.Contains("FETCH FIRST 2 ROWS ONLY", sql);
+            // OpenEdge must limit the order set before checking membership.
+            Assert.Contains("\"oe_position\" <= 2", sql);
             Assert.Contains("FETCH FIRST 5 ROWS ONLY", sql);
         }
 
