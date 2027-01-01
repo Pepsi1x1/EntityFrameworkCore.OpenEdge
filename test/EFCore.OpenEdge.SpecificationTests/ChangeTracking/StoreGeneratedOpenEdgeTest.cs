@@ -10,8 +10,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Storage;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
-using Microsoft.EntityFrameworkCore.ValueGeneration;
 
 namespace EFCore.OpenEdge.SpecificationTests.ChangeTracking;
 
@@ -106,12 +104,11 @@ public sealed class StoreGeneratedOpenEdgeTest(OpenEdgeStoreGeneratedFixture fix
 
         // The principal's primary key also participates in a composite foreign key.
         PropertyBuilder<int> key = modelBuilder.Entity<CompositePrincipal>().Property(e => e.Id);
-        ConfigureDeferredKey(modelBuilder, key, owner + "_KEY");
+        string sequence = owner + "_KEY";
+        ConfigureDeferredKey(modelBuilder, key, sequence);
 
-        // The remaining numeric keys wrap integers in an enum, class, struct or record. Reuse
-        // the provider's sequence generator with each property's existing EF converter.
-        Func<IProperty, ITypeBase, ValueGenerator> generate = key.Metadata.GetValueGeneratorFactory()
-            ?? throw new InvalidOperationException("No OpenEdge sequence generator is configured.");
+        // Share the physical sequence, but give each converted key its own
+        // metadata so the provider can convert temporary and permanent values.
         foreach (IMutableEntityType entity in modelBuilder.Model.GetEntityTypes())
         {
             IMutableKey? primaryKey = entity.FindPrimaryKey();
@@ -128,13 +125,10 @@ public sealed class StoreGeneratedOpenEdgeTest(OpenEdgeStoreGeneratedFixture fix
                 continue;
             }
 
-            property.SetValueGeneratorFactory((convertedKey, type) =>
+            if (((IConventionProperty)property).Builder.UseOpenEdgeSequenceOnSave(sequence, "PUB") == null)
             {
-                ValueConverter converter = convertedKey.GetTypeMapping().Converter
-                    ?? throw new InvalidOperationException("An integer key converter is required.");
-                ValueGenerator generator = generate(convertedKey, type);
-                return generator.WithConverter(converter);
-            });
+                throw new InvalidOperationException($"Cannot configure a sequence for '{entity.Name}.{property.Name}'.");
+            }
         }
     }
 

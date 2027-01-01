@@ -48,7 +48,7 @@ public sealed class OpenEdgeSequenceValueGeneratorFactory<TProperty> : ValueGene
 
         // EF only applies converters to generators it selects by convention. A
         // registered factory must return values of the model's key type itself.
-        ValueConverter? converter = property.GetValueConverter();
+        ValueConverter? converter = property.GetValueConverter() ?? property.GetTypeMapping().Converter;
         return converter?.ProviderClrType == typeof(TProperty)
             ? generator.WithConverter(converter)
             : throw new InvalidOperationException("The sequence type must match the property or its value converter.");

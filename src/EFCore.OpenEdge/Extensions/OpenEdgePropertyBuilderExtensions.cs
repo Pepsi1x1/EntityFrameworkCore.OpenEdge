@@ -35,15 +35,33 @@ namespace Microsoft.EntityFrameworkCore
         /// <summary>Uses an OpenEdge sequence for generated integer keys configured by a model convention.</summary>
         public static IConventionPropertyBuilder? UseOpenEdgeSequence(
             this IConventionPropertyBuilder propertyBuilder, string name, string schema, bool fromDataAnnotation = false)
+            => ConfigureSequence(propertyBuilder, name, schema, fromDataAnnotation, deferUntilSave: false);
+
+        /// <summary>Lets a model convention assign temporary keys and allocate their sequence values during SaveChanges.</summary>
+        public static IConventionPropertyBuilder? UseOpenEdgeSequenceOnSave(
+            this IConventionPropertyBuilder propertyBuilder, string name, string schema, bool fromDataAnnotation = false)
+            => ConfigureSequence(propertyBuilder, name, schema, fromDataAnnotation, deferUntilSave: true);
+
+        private static IConventionPropertyBuilder? ConfigureSequence(
+            IConventionPropertyBuilder propertyBuilder, string name, string schema, bool fromDataAnnotation, bool deferUntilSave)
         {
             ArgumentNullException.ThrowIfNull(propertyBuilder);
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
             ArgumentException.ThrowIfNullOrWhiteSpace(schema);
-            Type? factory = GetSequenceFactory(propertyBuilder.Metadata.ClrType)
-                ?? GetSequenceFactory(propertyBuilder.Metadata.GetValueConverter()?.ProviderClrType);
+            IConventionProperty property = propertyBuilder.Metadata;
+            Type? providerType = property.GetValueConverter()?.ProviderClrType ?? property.GetProviderClrType();
+            // EF resolves implicit enum converters when it finalizes the type
+            // mapping. Respect a configured conversion, including a string store.
+            if (providerType == null && property.ClrType.IsEnum)
+            {
+                providerType = Enum.GetUnderlyingType(property.ClrType);
+            }
+
+            Type? factory = GetSequenceFactory(property.ClrType) ?? GetSequenceFactory(providerType);
+            bool? timing = deferUntilSave ? true : null;
             if (factory == null || !propertyBuilder.CanSetAnnotation(SEQUENCE_NAME, name, fromDataAnnotation)
                 || !propertyBuilder.CanSetAnnotation(SEQUENCE_SCHEMA, schema, fromDataAnnotation)
-                || !propertyBuilder.CanSetAnnotation(SEQUENCE_ON_SAVE, null, fromDataAnnotation)
+                || !propertyBuilder.CanSetAnnotation(SEQUENCE_ON_SAVE, timing, fromDataAnnotation)
                 || propertyBuilder.HasValueGeneratorFactory(factory, fromDataAnnotation) == null)
             {
                 return null;
@@ -51,7 +69,15 @@ namespace Microsoft.EntityFrameworkCore
 
             propertyBuilder.HasAnnotation(SEQUENCE_NAME, name, fromDataAnnotation);
             propertyBuilder.HasAnnotation(SEQUENCE_SCHEMA, schema, fromDataAnnotation);
-            propertyBuilder.HasNoAnnotation(SEQUENCE_ON_SAVE, fromDataAnnotation);
+            if (deferUntilSave)
+            {
+                propertyBuilder.HasAnnotation(SEQUENCE_ON_SAVE, true, fromDataAnnotation);
+            }
+            else
+            {
+                propertyBuilder.HasNoAnnotation(SEQUENCE_ON_SAVE, fromDataAnnotation);
+            }
+
             return propertyBuilder;
         }
 
