@@ -2,6 +2,7 @@
 
 using System;
 using System.Linq.Expressions;
+using System.Text;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -206,7 +207,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitProjection(ProjectionExpression projection)
         {
-            SqlExpression value = projection.Expression;
+            SqlExpression value = PreserveStringLength(projection.Expression);
+            if (value != projection.Expression)
+            {
+                return base.VisitProjection(projection.Update(value));
+            }
+
+            if (value is SqlConstantExpression { Value: null, TypeMapping: { } mapping })
+            {
+                // OpenEdge rejects an untyped NULL in a SELECT list. A typed NULL also preserves
+                // the column shape across UNION branches for table-per-concrete-type models.
+                SqlUnaryExpression typedNull = new SqlUnaryExpression(ExpressionType.Convert, value, value.Type, mapping);
+                return base.VisitProjection(projection.Update(typedNull));
+            }
+
             if (value.Type != typeof(bool) || value.TypeMapping?.Converter != null)
             {
                 return base.VisitProjection(projection);
@@ -245,11 +259,38 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitCase(CaseExpression expression)
         {
+            if (expression.Type == typeof(string))
+            {
+                CaseWhenClause[] cases = new CaseWhenClause[expression.WhenClauses.Count];
+                for (int index = 0; index < cases.Length; index++)
+                {
+                    CaseWhenClause clause = expression.WhenClauses[index];
+                    cases[index] = new CaseWhenClause(clause.Test, PreserveStringLength(clause.Result));
+                }
+
+                SqlExpression? fallback = expression.ElseResult == null ? null : PreserveStringLength(expression.ElseResult);
+                expression = expression.Update(expression.Operand, cases, fallback);
+            }
+
             bool previous = this._insideCase;
             this._insideCase = true;
             Expression visited = base.VisitCase(expression);
             this._insideCase = previous;
             return visited;
+        }
+
+        private static SqlExpression PreserveStringLength(SqlExpression expression)
+        {
+            // CASE and UNION treat string literals as fixed-width CHAR, padding shorter
+            // discriminator values. Explicit VARCHAR keeps significant trailing spaces intact.
+            if (expression is not SqlConstantExpression { Value: string text, TypeMapping: { Converter: null } mapping })
+            {
+                return expression;
+            }
+
+            int width = Math.Max(1, Encoding.UTF8.GetByteCount(text));
+            RelationalTypeMapping variable = mapping.WithStoreTypeAndSize($"VARCHAR({width})", width);
+            return new SqlUnaryExpression(ExpressionType.Convert, expression, expression.Type, variable);
         }
 
         protected override void GenerateExists(ExistsExpression expression, bool negated)
