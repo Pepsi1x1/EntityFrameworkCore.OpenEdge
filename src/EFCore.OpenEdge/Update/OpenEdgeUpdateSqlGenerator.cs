@@ -157,6 +157,11 @@ namespace EntityFrameworkCore.OpenEdge.Update
             StringBuilder builder, IColumnModification column, bool useOriginalValue)
         {
             object? value = useOriginalValue ? column.OriginalValue : column.Value;
+            if (value != null)
+            {
+                OpenEdgeLargeObject.EnsureComparable(column.TypeMapping);
+            }
+
             if (column.UseParameter && RequiresEmptyBinaryLiteral(column, value))
             {
                 base.SqlGenerationHelper.DelimitIdentifier(builder, column.ColumnName);

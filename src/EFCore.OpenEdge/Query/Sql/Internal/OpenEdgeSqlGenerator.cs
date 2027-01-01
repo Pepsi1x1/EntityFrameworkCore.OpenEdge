@@ -4,6 +4,7 @@ using System;
 using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -91,6 +92,14 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitSqlBinary(SqlBinaryExpression binary)
         {
+            if (binary.OperatorType is ExpressionType.Equal or ExpressionType.NotEqual
+                or ExpressionType.LessThan or ExpressionType.LessThanOrEqual
+                or ExpressionType.GreaterThan or ExpressionType.GreaterThanOrEqual)
+            {
+                OpenEdgeLargeObject.EnsureComparable(binary.Left.TypeMapping);
+                OpenEdgeLargeObject.EnsureComparable(binary.Right.TypeMapping);
+            }
+
             Type type = binary.Type;
             if ((type != typeof(int) && type != typeof(long))
                 || binary.OperatorType is not (ExpressionType.Modulo or ExpressionType.Divide))
@@ -387,6 +396,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override void GenerateIn(InExpression expression, bool negated)
         {
+            OpenEdgeLargeObject.EnsureComparable(expression.Item.TypeMapping);
             if (!this._insideCase || expression.Subquery == null)
             {
                 base.GenerateIn(expression, negated);
