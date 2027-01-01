@@ -77,6 +77,48 @@ public sealed class OpenEdgeJsonPathTests
         Assert.DoesNotContain("GROUP BY", sql);
     }
 
+    /// <summary>The representative of each group is its first row in ascending primary-key order.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SelectsFirstOrderedMemberOfEachJsonGroup(bool defaultWhenEmpty)
+    {
+        DbContextOptions<TicketContext> options = new DbContextOptionsBuilder<TicketContext>()
+            .UseOpenEdge("DSN=Offline").Options;
+        using TicketContext context = new TicketContext(options);
+        IQueryable<IGrouping<string, Ticket>> groups = context.Set<Ticket>().GroupBy(ticket => ticket.Details.Subject);
+        string sql = defaultWhenEmpty
+            ? groups.Select(group => group.OrderBy(ticket => ticket.Id).FirstOrDefault()).ToQueryString()
+            : groups.Select(group => group.OrderBy(ticket => ticket.Id).First()).ToQueryString();
+
+        Assert.Contains("NOT EXISTS", sql);
+        Assert.Contains("\"oe_group\".\"Id\" < ", sql);
+        Assert.Contains("'/Topic~1~0subject'", sql);
+        Assert.Contains("IS NULL", sql);
+        Assert.DoesNotContain("JOIN", sql);
+        Assert.DoesNotContain("COUNT(", sql);
+        Assert.DoesNotContain("ROW_NUMBER", sql);
+        Assert.DoesNotContain("GROUP BY", sql);
+    }
+
+    /// <summary>Plain SQL equality leaves every member column null for an unmatched nullable group.</summary>
+    [Fact]
+    public void PreservesNullsWhenAnOrderedGroupKeyDoesNotMatch()
+    {
+        DbContextOptions<TicketContext> options = new DbContextOptionsBuilder<TicketContext>()
+            .UseOpenEdge("DSN=Offline").Options;
+        using TicketContext context = new TicketContext(options);
+        string sql = context.Set<Ticket>().GroupBy(ticket => ticket.Details.OptionalCode)
+            .Select(group => group.OrderBy(ticket => ticket.Id).FirstOrDefault()).ToQueryString();
+
+        Assert.Contains("CASE", sql);
+        Assert.Contains("'/OptionalCode'", sql);
+        Assert.Contains("IS NOT NULL", sql);
+        Assert.Contains("NOT EXISTS", sql);
+        Assert.DoesNotContain("JOIN", sql);
+        Assert.DoesNotContain("COUNT(", sql);
+    }
+
     private sealed class TicketContext(DbContextOptions<TicketContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -104,6 +146,7 @@ public sealed class OpenEdgeJsonPathTests
     private sealed class TicketDetails
     {
         public int Priority { get; set; }
+        public int? OptionalCode { get; set; }
         public required string Subject { get; set; }
     }
 }

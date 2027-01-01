@@ -19,6 +19,11 @@ internal static class OpenEdgeJsonGrouping
     internal static SelectExpression Rewrite(
         SelectExpression select, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
     {
+        if (select.Tables is [SelectExpression groupedRows, LeftJoinExpression { Table: SelectExpression page } join])
+        {
+            return FirstByPrimaryKey(select, groupedRows, page, join.JoinPredicate, sql);
+        }
+
         // EF pushes non-column grouping keys into a derived SELECT. Only a single
         // unpaged physical table gives us a unique identity for every input row.
         if (select.Tables is not [SelectExpression source]
@@ -140,6 +145,172 @@ internal static class OpenEdgeJsonGrouping
         }
 
         return select.Update(source.Tables, representative, [], null, output, orderings, null, null);
+    }
+
+    private static SelectExpression FirstByPrimaryKey(
+        SelectExpression select, SelectExpression groups, SelectExpression page, SqlExpression join, ISqlExpressionFactory sql)
+    {
+        // EF builds two branches for ordered First. The least primary key already
+        // retained by the left branch is the only row with rank one on the right.
+        if (!IsPlainSelect(select) || select.Predicate != null || !IsPlainSelect(groups) || !IsPlainSelect(page)
+            || join is not SqlBinaryExpression
+            {
+                OperatorType: ExpressionType.Equal, Left: ColumnExpression left, Right: ColumnExpression right
+            }
+            || groups.Tables is not [TableExpression { Table: ITable { PrimaryKey.Columns: [{ IsNullable: false } id] } } table]
+            || groups.Projection is not [ProjectionExpression grouped] || groups.Alias != left.TableAlias
+            || grouped.Alias != left.Name || JsonLookup(grouped.Expression, table.Alias, table.Schema) is not { } outer
+            || groups.Predicate is not SqlUnaryExpression
+            {
+                OperatorType: ExpressionType.Not, Operand: ExistsExpression { Subquery: { } prior }
+            }
+            || prior.Projection.Count != 0 || page.Tables is not [SelectExpression ranked]
+            || !IsPlainSelect(ranked) || ranked.Predicate != null || ranked.Tables is not [SelectExpression source]
+            || !IsPlainSelect(source) || source.Predicate != null || source.Tables is not [TableExpression rows]
+            || !ReferenceEquals(rows.Table, table.Table) || FirstRankCount(page, ranked) is not { } count
+            || InputColumn(page, right) is not { } key || InputColumn(ranked, key) is not { } partition
+            || ProjectedValue(source, partition) is not { } value || value.Type != grouped.Expression.Type
+            || value.NodeType != grouped.Expression.NodeType
+            || value.TypeMapping?.StoreType != grouped.Expression.TypeMapping?.StoreType
+            || JsonLookup(value, rows.Alias, rows.Schema) is not { } inner
+            || outer.Document.Name != inner.Document.Name || !object.Equals(outer.Path.Value, inner.Path.Value)
+            || !MatchesBoundary(prior, table, id, grouped.Expression, null, source, sql)
+            || !MatchesBoundary(count, rows, id, value, partition, source, sql))
+        {
+            return select;
+        }
+
+        // Plain equality leaves the right side of a LEFT JOIN empty for a null
+        // group key. Preserve that null extension for every projected member.
+        SqlExpression? present = left.IsNullable ? sql.IsNotNull(grouped.Expression) : null;
+        ProjectionExpression[] output = new ProjectionExpression[select.Projection.Count];
+        for (int i = 0; i < output.Length; i++)
+        {
+            ProjectionExpression item = select.Projection[i];
+            SqlExpression projected = item.Expression is JsonScalarExpression { Path.Count: 0 } json ? json.Json : item.Expression;
+            if (projected is not ColumnExpression column || InputColumn(page, column) is not { } rankedColumn
+                || InputColumn(ranked, rankedColumn) is not { } original || InputColumn(source, original) is not { } physical
+                || physical.TableAlias != rows.Alias)
+            {
+                return select;
+            }
+
+            ColumnExpression direct = new ColumnExpression(
+                physical.Name, table.Alias, physical.Column, column.Type, column.TypeMapping, column.IsNullable);
+            SqlExpression result = direct;
+            if (present != null)
+            {
+                CaseWhenClause matched = new CaseWhenClause(present, direct);
+                result = sql.Case([matched], null);
+            }
+
+            if (item.Expression is JsonScalarExpression document)
+            {
+                result = document.Update(result);
+            }
+
+            output[i] = item.Update(result);
+        }
+
+        return select.Update(groups.Tables, groups.Predicate, [], null, output, [], null, null);
+    }
+
+    private static bool IsPlainSelect(SelectExpression query)
+        => !query.IsDistinct && query.Limit == null && query.Offset == null && query.Having == null
+            && query.Orderings.Count == 0 && query.GroupBy.Count == 0;
+
+    private static SelectExpression? FirstRankCount(SelectExpression page, SelectExpression ranked)
+    {
+        if (page.Predicate is not SqlBinaryExpression
+            {
+                OperatorType: ExpressionType.LessThanOrEqual, Left: ColumnExpression position,
+                Right: SqlConstantExpression { Value: 1 or 1L }
+            }
+            || position.TableAlias != ranked.Alias || ranked.Projection is not [.., { Expression: ScalarSubqueryExpression rank }]
+            || ranked.Projection[^1].Alias != position.Name
+            || rank.Subquery.Projection is not [{ Expression: SqlFunctionExpression
+                { IsBuiltIn: true, Name: "COUNT", Arguments: [SqlFragmentExpression { Sql: "*" }] } }])
+        {
+            return null;
+        }
+
+        return rank.Subquery;
+    }
+
+    private static bool MatchesBoundary(
+        SelectExpression candidates, TableExpression table, IColumn id, SqlExpression key, ColumnExpression? partition,
+        SelectExpression source, ISqlExpressionFactory sql)
+    {
+        // Require precisely the anti-join's strict predecessor and the rank's
+        // inclusive predecessor. Additional filters could change the first row.
+        if (!IsPlainSelect(candidates) || candidates.Tables is not [TableExpression member]
+            || !ReferenceEquals(member.Table, table.Table)
+            || candidates.Predicate is not SqlBinaryExpression
+            {
+                OperatorType: ExpressionType.AndAlso,
+                Left: SqlBinaryExpression { Left: ColumnExpression candidate, Right: ColumnExpression current } order
+            } predicate
+            || candidate.Name != id.Name || candidate.TableAlias != member.Alias)
+        {
+            return false;
+        }
+
+        if (partition == null)
+        {
+            if (order.OperatorType != ExpressionType.LessThan || current.Name != id.Name || current.TableAlias != table.Alias)
+            {
+                return false;
+            }
+        }
+        else if (order.OperatorType != ExpressionType.LessThanOrEqual || current.TableAlias != source.Alias
+            || !ProjectsColumn(source, current, table, id))
+        {
+            return false;
+        }
+
+        SqlExpression currentKey = key;
+        if (partition != null)
+        {
+            if (predicate.Right is not SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.OrElse,
+                    Left: SqlBinaryExpression { OperatorType: ExpressionType.Equal, Right: ColumnExpression projected }
+                } || !SameColumn(partition, projected))
+            {
+                return false;
+            }
+
+            currentKey = projected;
+        }
+
+        MemberAlias rebinder = new MemberAlias(table, member);
+        SqlExpression candidateKey = (SqlExpression)rebinder.Visit(key);
+        SqlExpression expected = GroupMatch(source, candidateKey, currentKey, sql);
+        return expected.Equals(predicate.Right);
+    }
+
+    private static ColumnExpression? InputColumn(SelectExpression source, ColumnExpression reference)
+        => ProjectedValue(source, reference) switch
+        {
+            ColumnExpression column => column,
+            JsonScalarExpression { Path.Count: 0, Json: ColumnExpression column } => column,
+            _ => null
+        };
+
+    private static SqlExpression? ProjectedValue(SelectExpression source, ColumnExpression reference)
+    {
+        if (reference.TableAlias == source.Alias)
+        {
+            foreach (ProjectionExpression item in source.Projection)
+            {
+                if (item.Alias == reference.Name)
+                {
+                    return item.Expression;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static InnerJoinExpression JoinCounts(
