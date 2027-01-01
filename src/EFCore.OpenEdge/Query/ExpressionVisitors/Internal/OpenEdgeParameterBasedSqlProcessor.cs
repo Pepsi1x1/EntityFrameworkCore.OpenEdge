@@ -286,6 +286,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 select = OpenEdgeUnionRank.Rewrite(select, sql, mappings);
                 select = OpenEdgeNestedAggregate.Rewrite(select, sql);
                 select = OpenEdgeDistinctAggregate.Rewrite(select, sql);
+                select = OpenEdgeGroupedHaving.Rewrite(select);
                 select = OpenEdgeGroupedProjection.Rewrite(select);
                 select = OpenEdgeGroupedKey.Rewrite(select);
                 select = OpenEdgeUnconditionalJoin.Rewrite(select, sql);
