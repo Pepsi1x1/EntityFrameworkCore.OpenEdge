@@ -5,7 +5,6 @@ using System.Linq.Expressions;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -302,7 +301,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         {
             if (this._projectionSource is not
                 {
-                    Tables: [TableExpression { Table: ITable }, ..],
+                    Tables: [_, ..],
                     GroupBy.Count: 0, Having: null, IsDistinct: false
                 } source)
             {

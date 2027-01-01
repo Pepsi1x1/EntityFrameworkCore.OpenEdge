@@ -11,9 +11,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
     /// <summary>Builds a correlated count of rows up to and including the current row in a partition.</summary>
     internal sealed class OpenEdgeRowNumberPredicate(RelationalTypeMapping booleanMapping) : ExpressionVisitor
     {
-        private readonly Dictionary<string, TableExpression> _aliases = new Dictionary<string, TableExpression>();
+        private readonly Dictionary<string, string> _aliases = new Dictionary<string, string>();
         private readonly List<TableExpressionBase> _tables = new List<TableExpressionBase>();
         private readonly HashSet<string> _optional = new HashSet<string>();
+        private string? _subqueryAlias;
         private bool _supported = true;
 
         internal IReadOnlyList<TableExpressionBase> Tables => this._tables;
@@ -32,20 +33,6 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             List<OrderingExpression> orderings = new List<OrderingExpression>();
             List<ColumnExpression> partitions = new List<ColumnExpression>();
             HashSet<(string Alias, string Name)> identified = new HashSet<(string, string)>();
-            foreach (OrderingExpression ordering in row.Orderings)
-            {
-                ColumnExpression? column = this.RankColumn(ordering.Expression, select.Predicate);
-                if (column != null)
-                {
-                    orderings.Add(ordering.Update(column));
-                    identified.Add((column.TableAlias, column.Name));
-                }
-                else if (ordering.Expression is not SqlFragmentExpression { Sql: "(SELECT 1)" })
-                {
-                    return null;
-                }
-            }
-
             foreach (SqlExpression partition in row.Partitions)
             {
                 ColumnExpression? column = this.RankColumn(partition, select.Predicate);
@@ -56,6 +43,23 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
                 partitions.Add(column);
                 identified.Add((column.TableAlias, column.Name));
+            }
+
+            // A partition containing every source key has a single row. EF can
+            // request a composite sort expression which cannot affect its rank.
+            bool singleton = keys.TrueForAll(key => identified.Contains((key.TableAlias, key.Name)));
+            foreach (OrderingExpression ordering in row.Orderings)
+            {
+                ColumnExpression? column = this.RankColumn(ordering.Expression, select.Predicate);
+                if (column != null)
+                {
+                    orderings.Add(ordering.Update(column));
+                    identified.Add((column.TableAlias, column.Name));
+                }
+                else if (!singleton && ordering.Expression is not SqlFragmentExpression { Sql: "(SELECT 1)" })
+                {
+                    return null;
+                }
             }
 
             // An inner equijoin identifies the matching foreign key whenever its other side
@@ -104,29 +108,35 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         {
             TableExpressionBase? table = source switch
             {
-                TableExpression direct => direct,
+                TableExpression or SelectExpression or UnionExpression => source,
                 InnerJoinExpression inner => inner.Table,
                 LeftJoinExpression left => left.Table,
                 CrossJoinExpression cross => cross.Table,
                 _ => null
             };
-            if (table is not TableExpression { Table: ITable { PrimaryKey: { } key } } keyed)
+            if (table?.Alias is not { } alias)
             {
                 return false;
             }
 
-            TableExpression candidate = keyed.WithAlias("oe_rank_" + keyed.Alias);
-            this._aliases.Add(keyed.Alias, candidate);
             bool optional = source is LeftJoinExpression;
-            if (optional)
+            if (table is TableExpression { Table: ITable { PrimaryKey: { } key } })
             {
-                this._optional.Add(keyed.Alias);
+                foreach (IColumn column in key.Columns)
+                {
+                    keys.Add(new ColumnExpression(
+                        column.Name, alias, column, column.ProviderClrType, column.StoreTypeMapping, optional));
+                }
+            }
+            else if (!OpenEdgeRankKey.TryProject(table, keys, optional))
+            {
+                return false;
             }
 
-            foreach (IColumn column in key.Columns)
+            this._aliases.Add(alias, "oe_rank_" + alias);
+            if (optional)
             {
-                keys.Add(new ColumnExpression(
-                    column.Name, keyed.Alias, column, column.ProviderClrType, column.StoreTypeMapping, optional));
+                this._optional.Add(alias);
             }
 
             // Visit both the joined table and its ON predicate in the candidate scope.
@@ -159,14 +169,42 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitExtension(Expression node)
         {
-            if (node is TableExpression table)
+            if (node is TableExpressionBase { Alias: { } alias } table)
             {
-                return this._aliases[table.Alias];
+                if (alias == this._subqueryAlias)
+                {
+                    return table;
+                }
+
+                if (this._aliases.TryGetValue(alias, out string? replacement))
+                {
+                    // Derived tables have an independent scope; change only their exposed alias.
+                    return table.WithAlias(replacement);
+                }
             }
 
-            if (node is ColumnExpression column && this._aliases.ContainsKey(column.TableAlias))
+            if (node is ColumnExpression column)
             {
-                return this.Rebind(column);
+                if (column.TableAlias == this._subqueryAlias)
+                {
+                    return column;
+                }
+
+                if (this._aliases.ContainsKey(column.TableAlias))
+                {
+                    return this.Rebind(column);
+                }
+            }
+
+            // A filtered include may count rows correlated to the candidate.
+            // Preserve the inner table and rewrite only its references to outer rows.
+            if (node is SelectExpression { Alias: null, Tables: [TableExpression inner] }
+                && this._subqueryAlias == null && !this._aliases.ContainsValue(inner.Alias))
+            {
+                this._subqueryAlias = inner.Alias;
+                Expression subquery = base.VisitExtension(node);
+                this._subqueryAlias = null;
+                return subquery;
             }
 
             // A nested query or external reference needs its own scope and alias handling.
@@ -269,7 +307,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
         }
 
         private ColumnExpression Rebind(ColumnExpression column)
-            => new ColumnExpression(column.Name, this._aliases[column.TableAlias].Alias, column.Column,
+            => new ColumnExpression(column.Name, this._aliases[column.TableAlias], column.Column,
                 column.Type, column.TypeMapping, column.IsNullable);
 
         private SqlBinaryExpression Binary(ExpressionType operation, SqlExpression left, SqlExpression right)
