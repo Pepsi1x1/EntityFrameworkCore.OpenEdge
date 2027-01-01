@@ -17,6 +17,10 @@ public static class OpenEdgeJsonFunctions
     /// The native SQL worker can exit when Java returns a null reference. The function
     /// returns 0 for missing, null or malformed values and prefixes present values with 1.
     /// The provider removes the marker and restores SQL NULL before applying the mapped type.
+    /// A leading # requests the length of the array at the following pointer. This mode
+    /// returns a plain decimal count, or zero for an absent or non-array target.
+    /// The provider also uses !operator:depth:integer followed by the pointer
+    /// to count matching integer properties at a specific array depth.
     /// </summary>
     /// <param name="schema">The unquoted SQL owner of the function.</param>
     /// <returns>DDL for direct execution as command text on a Java-enabled SQL broker.</returns>
@@ -50,7 +54,28 @@ public static class OpenEdgeJsonFunctions
         final int MAX_DEPTH = 128;
         String[] tokens = new String[MAX_DEPTH];
         int count = 0;
+        boolean measure = pointer.startsWith("#");
         int offset = 0;
+        if (measure) offset++;
+        int arrayLength = 0;
+        int arrayDepth = -1;
+        int matches = 0;
+        long threshold = 0;
+        String comparison = "";
+        if (pointer.startsWith("!")) {
+            int colon = pointer.indexOf(':', 4);
+            int slash = pointer.indexOf('/');
+            if (colon < 5 || slash <= colon || pointer.charAt(3) != ':') return MISSING;
+            comparison = pointer.substring(1, 3);
+            try {
+                arrayDepth = Integer.parseInt(pointer.substring(4, colon));
+                threshold = Long.parseLong(pointer.substring(colon + 1, slash).trim());
+            } catch (NumberFormatException invalid) {
+                return MISSING;
+            }
+            if (arrayDepth < 0 || arrayDepth >= MAX_DEPTH) return MISSING;
+            offset = slash;
+        }
         while (offset < pointer.length()) {
             if (pointer.charAt(offset++) != '/' || count == MAX_DEPTH) return MISSING;
             StringBuilder token = new StringBuilder();
@@ -66,6 +91,14 @@ public static class OpenEdgeJsonFunctions
                 token.append(c);
             }
             tokens[count++] = token.toString();
+        }
+
+        if (arrayDepth >= 0) {
+            if (arrayDepth >= count || count == MAX_DEPTH) return MISSING;
+            // Reserve one path segment for all elements of the selected array.
+            for (int token = count; token > arrayDepth; token--) tokens[token] = tokens[token - 1];
+            tokens[arrayDepth] = null;
+            count++;
         }
 
         final int VALUE = 0, FIRST = 1, KEY = 2, COLON = 3, AFTER = 4;
@@ -87,6 +120,8 @@ public static class OpenEdgeJsonFunctions
                 cursor++;
             }
             if (state == AFTER && depth == 0) {
+                if (cursor == length && arrayDepth >= 0) return Integer.toString(matches);
+                if (cursor == length && measure) return Integer.toString(arrayLength);
                 if (cursor == length && result != null) return "1" + result;
                 return MISSING;
             }
@@ -98,7 +133,10 @@ public static class OpenEdgeJsonFunctions
                 if ((objects[parent] && c == '}') || (!objects[parent] && c == ']')) {
                     cursor++;
                     depth--;
-                    if (selected[depth] && depth == count) result = doc.substring(starts[depth], cursor);
+                    if (selected[depth] && depth == count) {
+                        if (measure && !objects[depth]) arrayLength = indices[depth];
+                        if (!measure && arrayDepth < 0) result = doc.substring(starts[depth], cursor);
+                    }
                     state = AFTER;
                     continue;
                 }
@@ -110,7 +148,7 @@ public static class OpenEdgeJsonFunctions
                     state = KEY;
                 } else {
                     selected[depth] = selected[parent] && parent < count
-                        && tokens[parent].equals(Integer.toString(indices[parent]));
+                        && (parent == arrayDepth || tokens[parent].equals(Integer.toString(indices[parent])));
                     indices[parent]++;
                     state = VALUE;
                 }
@@ -165,7 +203,8 @@ public static class OpenEdgeJsonFunctions
                 if (!closed) return MISSING;
                 if (state == KEY) {
                     int parent = depth - 1;
-                    boolean match = selected[parent] && parent < count && tokens[parent].equals(decoded.toString());
+                    boolean match = selected[parent] && parent < count && parent != arrayDepth
+                        && tokens[parent].equals(decoded.toString());
                     if (match && matched[parent]) return MISSING;
                     if (match) matched[parent] = true;
                     selected[depth] = match;
@@ -220,7 +259,22 @@ public static class OpenEdgeJsonFunctions
                     while (cursor < length && doc.charAt(cursor) >= '0' && doc.charAt(cursor) <= '9') cursor++;
                     if (digits == cursor) return MISSING;
                 }
-                if (capture) result = doc.substring(start, cursor);
+                if (capture && arrayDepth >= 0) {
+                    long value;
+                    try {
+                        value = Long.parseLong(doc.substring(start, cursor));
+                    } catch (NumberFormatException invalid) {
+                        return MISSING;
+                    }
+                    if ((comparison.equals("EQ") && value == threshold)
+                        || (comparison.equals("NE") && value != threshold)
+                        || (comparison.equals("GT") && value > threshold)
+                        || (comparison.equals("GE") && value >= threshold)
+                        || (comparison.equals("LT") && value < threshold)
+                        || (comparison.equals("LE") && value <= threshold)) matches++;
+                } else if (capture) {
+                    result = doc.substring(start, cursor);
+                }
             }
             state = AFTER;
         }

@@ -1,0 +1,190 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.EntityFrameworkCore;
+using Xunit;
+
+namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
+
+/// <summary>Checks server-side composition over both kinds of structured JSON array.</summary>
+public sealed class OpenEdgeJsonCollectionTests
+{
+    /// <summary>Predicate counts keep their root correlation and the mapped integer conversion.</summary>
+    [Fact]
+    public void CountsMatchingComplexElements()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().Where(record => record.Readings.Count(value => value.Amount > 59) == 2)
+            .ToQueryString();
+        Assert.DoesNotContain("COUNT(*)", sql);
+        Assert.Contains("'/Amount'", sql);
+        Assert.Contains("CAST(59 AS VARCHAR", sql);
+        Assert.Contains("'!GT:0:'", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+        Assert.Contains("\"Support\".\"EF_JSON_TOKEN\"", sql);
+    }
+
+    /// <summary>Flattening an owned array must retain the JSON element for the no-tracking shaper.</summary>
+    [Fact]
+    public void ProjectsOwnedCollection()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().AsNoTracking().SelectMany(record => record.Lines).ToQueryString();
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("\"Lines\"", sql);
+        Assert.Contains("EF_JSON_TOKEN", sql);
+    }
+
+    /// <summary>Complex arrays have no entity ownership restriction when tracking.</summary>
+    [Fact]
+    public void ProjectsComplexCollection()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().SelectMany(record => record.Readings).ToQueryString();
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("\"Readings\"", sql);
+        Assert.Contains("EF_JSON_TOKEN", sql);
+    }
+
+    /// <summary>Tracking an owned element still requires its owner to be in the result.</summary>
+    [Fact]
+    public void AppliesOwnedTrackingRules()
+    {
+        using JsonContext context = CreateContext();
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+            () => context.Set<Record>().SelectMany(record => record.Lines).ToQueryString());
+        Assert.Contains("A tracking query is attempting to project an owned", error.Message);
+    }
+
+    /// <summary>The length request and the element lookup must use the same nested path.</summary>
+    [Fact]
+    public void ProjectsNestedCollection()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().AsNoTracking().SelectMany(record => record.Details.Lines).ToQueryString();
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("'#/Lines'", sql);
+        Assert.Contains("'/Lines/'", sql);
+        Assert.Contains("\"Details\"", sql);
+    }
+
+    /// <summary>Correlating an ordinal subquery through a TPC union can close an OpenEdge table cursor.</summary>
+    [Fact]
+    public void CountsOnceOverTheCombinedConcreteRows()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Meter>().Where(meter => meter.Values.Count(value => value.Amount > 59) == 2)
+            .ToQueryString();
+        Assert.Equal(1, sql.Split("EF_JSON_TOKEN").Length - 1);
+        Assert.Contains("UNION ALL", sql);
+        Assert.Contains("'!GT:0:'", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+        Assert.DoesNotContain("COUNT(*)", sql);
+    }
+
+    /// <summary>Unfiltered counts must measure the entire nested collection without joining a row per element.</summary>
+    [Fact]
+    public void CountsAllNestedElements()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().Where(record => record.Details.Lines.Count == 2).ToQueryString();
+        Assert.Contains("'#/Lines'", sql);
+        Assert.Contains("COALESCE(", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    /// <summary>The comparison value stays a parameter when the same query is reused for another threshold.</summary>
+    [Fact]
+    public void PreservesTheParameterInANestedFilter()
+    {
+        using JsonContext context = CreateContext();
+        int threshold = 12;
+        string sql = context.Set<Record>()
+            .Where(record => record.Details.Lines.Count(line => line.Quantity <= threshold) > 0)
+            .ToQueryString();
+        Assert.Contains("'!LE:1:'", sql);
+        Assert.Contains("CAST(? AS VARCHAR", sql);
+        Assert.Contains("'/Lines/Quantity'", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
+    private static JsonContext CreateContext()
+    {
+        DbContextOptions<JsonContext> options = new DbContextOptionsBuilder<JsonContext>()
+            .UseOpenEdge("DSN=Offline").Options;
+        return new JsonContext(options);
+    }
+
+    private sealed class JsonContext(DbContextOptions<JsonContext> options) : DbContext(options)
+    {
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<Meter>(entity =>
+            {
+                entity.UseTpcMappingStrategy();
+                entity.ToTable("Meters", "Support");
+                entity.Property(record => record.Id).ValueGeneratedNever();
+                entity.ComplexCollection(record => record.Values, values =>
+                {
+                    values.ToJson();
+                    values.Metadata.ComplexType.SetContainerColumnType("varchar(4096)");
+                });
+            });
+            modelBuilder.Entity<GasMeter>().ToTable("Gas", "Support");
+            modelBuilder.Entity<WaterMeter>().ToTable("Water", "Support");
+            modelBuilder.Entity<Record>(entity =>
+            {
+                entity.ToTable("Records", "Support");
+                entity.OwnsMany(record => record.Lines, lines =>
+                {
+                    lines.ToJson();
+                    lines.OwnedEntityType.SetContainerColumnType("varchar(4096)");
+                });
+                entity.OwnsOne(record => record.Details, details =>
+                {
+                    details.ToJson();
+                    details.OwnedEntityType.SetContainerColumnType("varchar(4096)");
+                    details.OwnsMany(value => value.Lines);
+                });
+                entity.ComplexCollection(record => record.Readings, values =>
+                {
+                    values.ToJson();
+                    values.Metadata.ComplexType.SetContainerColumnType("varchar(4096)");
+                });
+            });
+        }
+    }
+
+    private class Meter
+    {
+        public int Id { get; set; }
+        public List<Reading> Values { get; set; } = [];
+    }
+
+    private sealed class WaterMeter : Meter;
+    private sealed class GasMeter : Meter;
+
+    private sealed class Record
+    {
+        public int Id { get; set; }
+        public List<Line> Lines { get; set; } = [];
+        public List<Reading> Readings { get; set; } = [];
+        public required Detail Details { get; set; }
+    }
+
+    private sealed class Detail
+    {
+        public List<Line> Lines { get; set; } = [];
+    }
+
+    private sealed class Line
+    {
+        public int Quantity { get; set; }
+    }
+
+    private sealed class Reading
+    {
+        public int Amount { get; set; }
+    }
+}

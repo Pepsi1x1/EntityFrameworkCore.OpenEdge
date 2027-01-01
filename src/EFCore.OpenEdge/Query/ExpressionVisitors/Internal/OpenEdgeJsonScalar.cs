@@ -15,6 +15,19 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Translates JSON paths on bounded columns through the optional SQL lookup function.</summary>
 internal static class OpenEdgeJsonScalar
 {
+    internal static bool IsBounded(ColumnExpression column)
+        => column.TypeMapping is OpenEdgeJsonTypeMapping document
+            && string.Equals(document.StoreTypeNameBase, "varchar", StringComparison.OrdinalIgnoreCase)
+            && document.Size is > 0 and <= OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH;
+
+    internal static SqlExpression ArrayLength(JsonQueryExpression array, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+    {
+        RelationalTypeMapping text = mappings.GetMapping(typeof(string));
+        SqlExpression path = Pointer(array.Path, sql, text, length: true);
+        SqlExpression count = Lookup(array.JsonColumn, path, sql, text);
+        return sql.Convert(count, typeof(int), mappings.GetMapping(typeof(int)));
+    }
+
     internal static SqlExpression Translate(JsonScalarExpression scalar, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
     {
         // OpenEdge rejects CLOB arguments to scalar functions. Even an explicit
@@ -25,15 +38,12 @@ internal static class OpenEdgeJsonScalar
             return scalar;
         }
 
-        string? owner = column.Column?.Table.Schema;
         RelationalTypeMapping text = mappings.GetMapping(typeof(string));
         SqlExpression path = Pointer(scalar.Path, sql, text);
         RelationalTypeMapping? mapping = scalar.TypeMapping;
         Type providerType = mapping?.Converter?.ProviderClrType ?? scalar.Type;
         bool asText = providerType == typeof(string) || mapping is OpenEdgeJsonTypeMapping;
-        SqlExpression token = owner == null
-            ? sql.Function(OpenEdgeJsonFunctions.FUNCTION_NAME, [column, path], true, [false, false], typeof(string), text)
-            : sql.Function(owner, OpenEdgeJsonFunctions.FUNCTION_NAME, [column, path], true, [false, false], typeof(string), text);
+        SqlExpression token = Lookup(column, path, sql, text);
         SqlExpression present = sql.Function("NULLIF", [token, sql.Constant("0", text)],
             nullable: true, argumentsPropagateNullability: [false, false], typeof(string), text);
         SqlExpression value = sql.Function("SUBSTRING", [present, sql.Constant(2)],
@@ -53,16 +63,29 @@ internal static class OpenEdgeJsonScalar
         return sql.Convert(value, scalar.Type, mapping);
     }
 
-    private static SqlExpression Pointer(IReadOnlyList<PathSegment> segments, ISqlExpressionFactory sql, RelationalTypeMapping text)
+    internal static void AppendProperty(StringBuilder pointer, string property)
+        => pointer.Append(property.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal));
+
+    internal static SqlExpression Lookup(ColumnExpression column, SqlExpression path, ISqlExpressionFactory sql,
+        RelationalTypeMapping text)
     {
-        StringBuilder literal = new StringBuilder();
+        string? owner = column.Column?.Table.Schema;
+        return owner == null
+            ? sql.Function(OpenEdgeJsonFunctions.FUNCTION_NAME, [column, path], true, [false, false], typeof(string), text)
+            : sql.Function(owner, OpenEdgeJsonFunctions.FUNCTION_NAME, [column, path], true, [false, false], typeof(string), text);
+    }
+
+    private static SqlExpression Pointer(IReadOnlyList<PathSegment> segments, ISqlExpressionFactory sql,
+        RelationalTypeMapping text, bool length = false)
+    {
+        StringBuilder literal = new StringBuilder(length ? "#" : string.Empty);
         SqlExpression? path = null;
         foreach (PathSegment segment in segments)
         {
             literal.Append('/');
             if (segment.PropertyName is string property)
             {
-                literal.Append(property.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal));
+                AppendProperty(literal, property);
             }
             else if (segment.ArrayIndex is SqlConstantExpression { Value: int index })
             {

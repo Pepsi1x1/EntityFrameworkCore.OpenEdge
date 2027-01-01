@@ -134,7 +134,7 @@ Keep EF’s automatic transactions enabled or start an explicit transaction when
 
 ### Querying fields in bounded JSON documents (experimental)
 
-OpenEdge stores JSON in a CLOB by default. The lookup function cannot accept a CLOB. For scalar path queries, use a bounded `VARCHAR` column and install the optional Java lookup function in the table's schema. This requires a Java-enabled SQL broker and permission to create functions.
+OpenEdge stores JSON in a CLOB by default. The lookup function cannot accept a CLOB. For scalar path queries and queries over JSON collections, use a bounded `VARCHAR` column and install the optional Java lookup function in the table's schema. This requires a Java-enabled SQL broker and permission to create functions.
 
 ```csharp
 modelBuilder.Entity<Ticket>(entity =>
@@ -156,7 +156,9 @@ command.CommandText = OpenEdgeJsonFunctions.CreateSql("Support");
 command.ExecuteNonQuery();
 ```
 
-The provider can then translate a filter such as `context.Tickets.Where(t => t.Details.Priority == 7)`. Use `OpenEdgeJsonFunctions.DropSql("Support")` to generate the removal command. Application queries never install or replace the function.
+**Upgrading an existing installation** requires replacing `EF_JSON_TOKEN` in every affected schema before running collection queries. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above. The previous function treats array length requests as missing values, so a query can incorrectly return an empty collection. Application queries never install or replace the function.
+
+The provider can then translate scalar filters such as `context.Tickets.Where(t => t.Details.Priority == 7)`. For collections of objects stored in bounded JSON columns, it can also translate filtered counts and `SelectMany`. The function accepts `#` for the root array length and `#/Lines` for the length of the array at `/Lines`. A missing, null or non-array target has length zero.
 
 Choose the column size for the largest encoded document, up to `OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH` (31,994). Check existing data and plan the migration before changing a CLOB. The lookup treats missing properties, JSON null, malformed input and paths or documents deeper than 128 levels as SQL NULL. General collection composition and bulk updates of JSON properties remain incomplete.
 

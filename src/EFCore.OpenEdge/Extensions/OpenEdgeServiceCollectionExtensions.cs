@@ -49,6 +49,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IHistoryRepository, OpenEdgeHistoryRepository>()
 
                 .TryAdd<IQueryCompilationContextFactory, OpenEdgeQueryCompilationContextFactory>()
+                .TryAdd<IQueryableMethodTranslatingExpressionVisitorFactory, OpenEdgeQueryableMethodTranslatingExpressionVisitorFactory>()
                 .TryAdd<IRelationalParameterBasedSqlProcessorFactory, OpenEdgeParameterBasedSqlProcessorFactory>()
                 .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory, OpenEdgeSqlTranslatingExpressionVisitorFactory>()
                 .TryAdd<IQuerySqlGeneratorFactory, OpenEdgeSqlGeneratorFactory>()

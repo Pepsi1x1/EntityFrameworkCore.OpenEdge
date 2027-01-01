@@ -9,9 +9,15 @@ public class OpenEdgeTPCInheritanceQueryFixture : Microsoft.EntityFrameworkCore.
 {
     protected override ITestStoreFactory TestStoreFactory => OpenEdgeTestStoreFactory.Instance;
 
+    /// <inheritdoc />
+    public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
+        => OpenEdgeJsonStorage.AddLookup(base.AddOptions(builder));
+
+    /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
     {
         base.OnModelCreating(modelBuilder, context);
         OpenEdgeTpcInheritanceModel.Configure(modelBuilder);
+        OpenEdgeJsonStorage.Configure(modelBuilder);
     }
 }

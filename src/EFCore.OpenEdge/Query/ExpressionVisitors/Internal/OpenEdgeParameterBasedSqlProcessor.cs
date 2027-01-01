@@ -130,6 +130,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
                 // At this point predicates, scalar expressions and projections have a
                 // definite SQL context, including when nested in a navigation subquery.
+                if (node is ScalarSubqueryExpression aggregate
+                    && OpenEdgeJsonArrayCount.Translate(aggregate, sql, mappings) is { } count)
+                {
+                    return this.Visit(count);
+                }
+
                 Expression visited = base.VisitExtension(node);
                 return visited switch
                 {
@@ -156,6 +162,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 select = OpenEdgeJsonGrouping.Rewrite(select, sql, mappings);
                 select = OpenEdgeOrderedScalar.Rewrite(select, sql, mappings);
+                select = OpenEdgeJsonOrdinals.Rewrite(select, sql);
                 select = OpenEdgePagedApply.Rewrite(select, sql, mappings);
                 select = OpenEdgeCorrelatedApply.Rewrite(select, sql);
                 select = OpenEdgeNestedAggregate.Rewrite(select, sql);
