@@ -42,6 +42,7 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
 
     protected override ShapedQueryExpression TranslateDistinct(ShapedQueryExpression source)
         => OpenEdgePrimitiveDistinct.TryApply(source, base.RelationalDependencies.SqlExpressionFactory)
+            || OpenEdgeJsonDistinct.TryApply(source, base.RelationalDependencies.SqlExpressionFactory)
             ? source
             : base.TranslateDistinct(source);
 

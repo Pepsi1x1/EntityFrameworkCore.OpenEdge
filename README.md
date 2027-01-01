@@ -223,16 +223,38 @@ command.CommandText = OpenEdgeJsonFunctions.CreateSql("Support");
 command.ExecuteNonQuery();
 ```
 
-**Upgrading an existing installation** requires replacing the provider’s earlier `EF_JSON_TOKEN` in every affected schema before running collection queries. Older definitions return zero for unsupported length or rank requests, which can silently empty a result. Verify that the existing definition belongs to this provider before removing it. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above. Application queries never install or replace the function.
+**Upgrading an existing installation** requires replacing the provider’s earlier `EF_JSON_TOKEN` in every affected schema before running collection or path existence queries. Older definitions return zero for unsupported requests, which can silently empty a result. Verify that the existing definition belongs to this provider before removing it. Generate the removal command with `OpenEdgeJsonFunctions.DropSql("Support")`, execute it, then run the creation command above. Application queries never install or replace the function.
 
-To verify the upgrade, run `SELECT "Support"."EF_JSON_TOKEN"('[2,null,2]', '@A/0') FROM SYSPROGRESS.SYSCALCTABLE` with your schema name. The result should be `2`. Sorted pages of `int` and `int?` arrays use one-based ranks, with nulls first in ascending order and ties resolved by array position. Simple integer comparisons can filter the values before paging.
+To verify the upgrade, substitute your schema name in this query. The three results should be `2`, `110` and `11`.
+
+```sql
+SELECT "Support"."EF_JSON_TOKEN"('[2,null,2]', '@A/0'),
+       "Support"."EF_JSON_TOKEN"('[{},{}]', '^'),
+       "Support"."EF_JSON_TOKEN"('{"k":null}', '+/Pk')
+FROM SYSPROGRESS.SYSCALCTABLE
+```
+
+Sorted pages of `int` and `int?` arrays use one-based ranks, with nulls first in ascending order and ties resolved by array position. Simple integer comparisons can filter the values before paging.
+
+For `Distinct()` on an unfiltered array of JSON objects, the provider keeps the first occurrence of each value. Comparison includes all stored fields, ignores object key order and whitespace outside strings, and preserves nested array order. Missing fields differ from explicit JSON nulls.
+
+`EF.Functions.JsonPathExists(document, "$.Lines[0].Price")` checks for a path even when its value is JSON null. Use bounded JSON or string columns and constant paths with property names, double-quoted keys or zero-based array indices. Wildcards and filters are unsupported.
 
 The provider can then translate scalar filters such as `context.Tickets.Where(t => t.Details.Priority == 7)`. For collections of objects stored in bounded JSON columns, it can also translate filtered counts and `SelectMany`. The function accepts `#` for the root array length and `#/Lines` for the length of the array at `/Lines`. A missing, null or non-array target has length zero.
 
-For a primitive collection, set a maximum length on the serialized column, for example `modelBuilder.Entity<Ticket>().PrimitiveCollection(t => t.Tags).HasMaxLength(4096)`. The same function supports server-side filters and `SelectMany` over arrays using EF’s standard JSON mappings for `int`, `bool`, `string` and `DateTime`, including nullable elements. String indexing decodes JSON escapes and preserves commas inside a value. Direct integer and Boolean membership and indexing continue to work without the Java function.
+For a primitive collection, set a maximum length on the serialized column, for example `modelBuilder.Entity<Ticket>().PrimitiveCollection(t => t.Tags).HasMaxLength(4096)`. The same function supports server-side filters and `SelectMany` over arrays using EF’s standard JSON mappings for `int`, `bool`, `string`, `DateOnly` and `DateTime`, including nullable elements. String indexing decodes JSON escapes and preserves commas inside a value. Direct integer and Boolean membership and indexing continue to work without the Java function.
 
 Choose the column size for the largest encoded document, up to `OpenEdgeJsonFunctions.MAX_DOCUMENT_LENGTH` (31,994). Check existing data and plan the migration before changing a CLOB. The lookup treats missing properties, JSON null, malformed input and paths or documents deeper than 128 levels as SQL NULL. General collection composition and bulk updates of JSON properties remain incomplete.
 
+**Raw SQL and nullable inputs**. Passing SQL NULL directly to `EF_JSON_TOKEN` can terminate the OpenEdge SQL worker during a multirow read, before Java receives the arguments. The provider guards nullable inputs automatically. In raw SQL, use `CASE` to return the missing marker and `COALESCE` to keep both arguments non-null even if the database evaluates the function early. Match the casts to the input column widths so OpenEdge preserves the full values.
+
+```sql
+CASE WHEN "Doc" IS NULL OR "Path" IS NULL THEN '0'
+     ELSE "Support"."EF_JSON_TOKEN"(
+         COALESCE("Doc", CAST('null' AS VARCHAR(1024))),
+         COALESCE("Path", CAST('' AS VARCHAR(1024))))
+END
+```
 
 Test queries on a disposable database before deployment. During development, some grouped and correlated SQL queries involving Java functions caused an OpenEdge 12.8 SQL worker to exit. The provider translates supported grouping patterns using primary keys. More complex shapes can still fail. The JSON integration tests also require a Java-enabled broker and permission to create and drop functions.
 

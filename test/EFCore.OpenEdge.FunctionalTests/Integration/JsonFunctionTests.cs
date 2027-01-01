@@ -1,6 +1,7 @@
 #nullable enable
 
 using System;
+using System.Data;
 using System.Data.Odbc;
 using System.Linq;
 using EFCore.OpenEdge.FunctionalTests.TestUtilities;
@@ -38,13 +39,19 @@ public sealed class JsonFunctionTests : OpenEdgeTestBase
             }
             finally
             {
-                Execute(connection, $"DROP TABLE {table}");
+                if (connection.State == ConnectionState.Open)
+                {
+                    Execute(connection, $"DROP TABLE {table}");
+                }
             }
         }
         finally
         {
-            string drop = OpenEdgeJsonFunctions.DropSql(owner);
-            Execute(connection, drop);
+            if (connection.State == ConnectionState.Open)
+            {
+                string drop = OpenEdgeJsonFunctions.DropSql(owner);
+                Execute(connection, drop);
+            }
         }
     }
 
@@ -62,6 +69,18 @@ public sealed class JsonFunctionTests : OpenEdgeTestBase
             ("""{"value":-12345678901234567890.1200E+07}""", "/value", "-12345678901234567890.1200E+07"),
             ("""{"value": [1, {"a": 2}]}""", "/value", """[1, {"a": 2}]"""),
             ("""[{"label":"}"}]""", "/0", """{"label":"}"}"""),
+            ("""[{"a":1,"b":["x",true]},{"b":["\u0078",true],"a":1.00},{"a":1,"b":[true,"x"]}]""", "^", "101"),
+            ("""{"a/b":[{"x":null},{},{"x":null}]}""", "^/a~1b", "110"),
+            ("""[{"0":1},[1],{},[],{},[1]]""", "^", "111100"),
+            ("""[1,"1",true,1.0,0,-0,false,null,null]""", "^", "111010110"),
+            ("""[{"k":1,"k":2}]""", "^", null),
+            ("""{"n":null}""", "+/Pn", "1"),
+            ("""{}""", "+/Pn", "0"),
+            ("""{"a/b":[{"~":null}]}""", "+/Pa~1b/I0/P~0", "1"),
+            ("""{"0":"zero"}""", "+/I0", "0"),
+            ("""[1]""", "+/P0", "0"),
+            ("""null""", "+", "1"),
+            ("""{"n":null} invalid""", "+/Pn", null),
             ("""{"key":"value"}""", "", """{"key":"value"}"""),
             ("""{"key":null}""", "/key", null),
             ("""{"key":1}""", "/missing", null),
@@ -101,7 +120,14 @@ public sealed class JsonFunctionTests : OpenEdgeTestBase
         OdbcConnection connection, string table, string function, (string? Document, string? Pointer, string? Expected)[] cases)
     {
         using OdbcCommand lookup = connection.CreateCommand();
-        lookup.CommandText = $"SELECT \"Id\", SUBSTRING(NULLIF({function}(\"Doc\", \"Path\"), '0'), 2) FROM {table} ORDER BY \"Id\"";
+        // OpenEdge may marshal NULL before invoking Java on a multirow read.
+        // Keep the SQL NULL inputs in this batch and guard them as generated queries do.
+        lookup.CommandText = $"""
+            SELECT "Id", SUBSTRING(NULLIF(CASE WHEN "Doc" IS NULL OR "Path" IS NULL THEN '0'
+                ELSE {function}(COALESCE("Doc", CAST('null' AS VARCHAR(1024))),
+                                COALESCE("Path", CAST('' AS VARCHAR(1024)))) END, '0'), 2)
+            FROM {table} ORDER BY "Id"
+            """;
         using OdbcDataReader reader = lookup.ExecuteReader();
         for (int index = 0; index < cases.Length; index++)
         {

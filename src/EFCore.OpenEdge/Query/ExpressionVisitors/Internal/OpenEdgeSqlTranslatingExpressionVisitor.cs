@@ -33,6 +33,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
         {
+            if (OpenEdgeJsonPathExists.Translate(methodCallExpression, this, this._sql) is { } exists)
+            {
+                return exists;
+            }
+
             if (OpenEdgeByteAccess.Translate(methodCallExpression, this, this._sql) is { } element)
             {
                 return element;

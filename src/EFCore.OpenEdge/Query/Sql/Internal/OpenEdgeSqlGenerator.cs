@@ -275,6 +275,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
 
         protected override Expression VisitSqlFunction(SqlFunctionExpression sqlFunctionExpression)
         {
+            if (OpenEdgeJsonArguments.Guard(sqlFunctionExpression, this._typeMappingSource) is { } guarded)
+            {
+                return base.VisitCase(guarded);
+            }
+
             if (this._projectionSource == null && OpenEdgeSearchCondition.RequiresScalarProjection(sqlFunctionExpression))
             {
                 // Directly filtering on COALESCE over a correlated scalar subquery can

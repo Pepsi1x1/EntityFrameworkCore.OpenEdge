@@ -24,6 +24,10 @@ public static class OpenEdgeJsonFunctions
     /// Rank requests @A, @D or @N followed by an optional :operator:integer and
     /// /index return the one-based position of a nullable Int32 array element
     /// in ascending, descending or original order. Absent elements return zero.
+    /// A leading ^ returns 1 followed by a bit per array element. A set bit
+    /// marks the first occurrence of a structurally equal JSON value.
+    /// A leading + requests path existence with P-prefixed property names and
+    /// I-prefixed indices. Present values including JSON null return 11, missing paths return 10.
     /// </summary>
     /// <param name="schema">The unquoted SQL owner of the function.</param>
     /// <returns>DDL for direct execution as command text on a Java-enabled SQL broker.</returns>
@@ -57,8 +61,11 @@ public static class OpenEdgeJsonFunctions
         final int MAX_DEPTH = 128;
         int count = 0;
         boolean measure = pointer.startsWith("#");
+        boolean distinct = pointer.startsWith("^");
+        boolean exists = pointer.startsWith("+");
+        boolean found = false;
         int offset = 0;
-        if (measure) offset++;
+        if (measure || distinct || exists) offset++;
         int arrayLength = 0;
         int arrayDepth = -1;
         int matches = 0;
@@ -152,6 +159,20 @@ public static class OpenEdgeJsonFunctions
         boolean[] matched = new boolean[MAX_DEPTH];
         boolean[] selected = new boolean[MAX_DEPTH + 1];
         selected[0] = true;
+        // Compare JSON trees as maps from paths to typed values. Object
+        // keys are strings, array indices are integers. A container marker
+        // preserves empty objects and arrays without recursive comparisons.
+        StringBuilder mask = null;
+        java.util.Set<Object> seen = null;
+        java.util.List<Object> relative = null;
+        java.util.Map<java.util.List<Object>, Object> element = null;
+        Object component = null;
+        if (distinct) {
+            mask = new StringBuilder("1");
+            seen = new java.util.HashSet<Object>();
+            relative = new java.util.ArrayList<Object>();
+        }
+
         int cursor = 0;
         int length = doc.length();
         String result = null;
@@ -164,6 +185,11 @@ public static class OpenEdgeJsonFunctions
             if (state == AFTER && depth == 0) {
                 if (cursor == length && arrayDepth >= 0) return Integer.toString(matches);
                 if (cursor == length && measure) return Integer.toString(arrayLength);
+                if (cursor == length && distinct) return mask.toString();
+                if (cursor == length && exists) {
+                    if (found) return "11";
+                    return "10";
+                }
                 if (cursor == length && result != null) return "1" + result;
                 return MISSING;
             }
@@ -172,12 +198,27 @@ public static class OpenEdgeJsonFunctions
 
             if (state == FIRST || state == AFTER) {
                 int parent = depth - 1;
+                if (state == AFTER && element != null) {
+                    element.put(new java.util.ArrayList<Object>(relative), component);
+                    component = null;
+                    if (parent == count) {
+                        if (seen.add(element)) mask.append('1');
+                        else mask.append('0');
+                        element = null;
+                    } else {
+                        relative.remove(relative.size() - 1);
+                    }
+                }
                 if ((objects[parent] && c == '}') || (!objects[parent] && c == ']')) {
                     cursor++;
                     depth--;
+                    if (element != null) {
+                        if (objects[depth]) component = java.util.Collections.emptyMap();
+                        else component = java.util.Collections.emptyList();
+                    }
                     if (selected[depth] && depth == count) {
                         if (measure && !objects[depth]) arrayLength = indices[depth];
-                        if (!measure && arrayDepth < 0) result = doc.substring(starts[depth], cursor);
+                        if (!measure && !distinct && arrayDepth < 0) result = doc.substring(starts[depth], cursor);
                     }
                     state = AFTER;
                     continue;
@@ -189,8 +230,18 @@ public static class OpenEdgeJsonFunctions
                 if (objects[parent]) {
                     state = KEY;
                 } else {
-                    selected[depth] = selected[parent] && parent < count
-                        && (parent == arrayDepth || tokens[parent].equals(Integer.toString(indices[parent])));
+                    if (distinct && selected[parent] && parent == count) {
+                        element = new java.util.HashMap<java.util.List<Object>, Object>();
+                    } else if (element != null) {
+                        relative.add(Integer.valueOf(indices[parent]));
+                    }
+                    if (exists) {
+                        selected[depth] = selected[parent] && parent < count
+                            && tokens[parent].equals("I" + Integer.toString(indices[parent]));
+                    } else {
+                        selected[depth] = selected[parent] && parent < count
+                            && (parent == arrayDepth || tokens[parent].equals(Integer.toString(indices[parent])));
+                    }
                     indices[parent]++;
                     state = VALUE;
                 }
@@ -204,6 +255,8 @@ public static class OpenEdgeJsonFunctions
                 continue;
             }
 
+            // Presence is independent of the value, including JSON null.
+            if (exists && state == VALUE && selected[depth] && depth == count) found = true;
             if (rank && ((depth == 0 && c != '[') || (depth != 0 && (c == '[' || c == (char)123
                 || c == (char)34 || c == 't' || c == 'f')))) return MISSING;
             if (c == (char)34) {
@@ -247,13 +300,21 @@ public static class OpenEdgeJsonFunctions
                 if (!closed) return MISSING;
                 if (state == KEY) {
                     int parent = depth - 1;
-                    boolean match = selected[parent] && parent < count && parent != arrayDepth
-                        && tokens[parent].equals(decoded.toString());
+                    if (element != null) {
+                        relative.add(decoded.toString());
+                        if (element.containsKey(relative)) return MISSING;
+                    }
+                    boolean match = selected[parent] && parent < count && parent != arrayDepth;
+                    if (match) {
+                        if (exists) match = tokens[parent].equals("P" + decoded.toString());
+                        else match = tokens[parent].equals(decoded.toString());
+                    }
                     if (match && matched[parent]) return MISSING;
                     if (match) matched[parent] = true;
                     selected[depth] = match;
                     state = COLON;
                 } else {
+                    if (element != null) component = decoded.toString();
                     if (selected[depth] && depth == count) result = decoded.toString();
                     state = AFTER;
                 }
@@ -277,9 +338,11 @@ public static class OpenEdgeJsonFunctions
             boolean number = false;
             if (doc.startsWith("true", cursor)) {
                 cursor += 4;
+                if (element != null) component = Boolean.TRUE;
                 if (capture) result = "1";
             } else if (doc.startsWith("false", cursor)) {
                 cursor += 5;
+                if (element != null) component = Boolean.FALSE;
                 if (capture) result = "0";
             } else if (doc.startsWith("null", cursor)) {
                 cursor += 4;
@@ -304,6 +367,15 @@ public static class OpenEdgeJsonFunctions
                     int digits = cursor;
                     while (cursor < length && doc.charAt(cursor) >= '0' && doc.charAt(cursor) <= '9') cursor++;
                     if (digits == cursor) return MISSING;
+                }
+                if (element != null) {
+                    try {
+                        component = new java.math.BigDecimal(doc.substring(start, cursor)).stripTrailingZeros();
+                    } catch (NumberFormatException invalid) {
+                        return MISSING;
+                    } catch (ArithmeticException overflow) {
+                        return MISSING;
+                    }
                 }
                 if (capture && arrayDepth >= 0) {
                     try {

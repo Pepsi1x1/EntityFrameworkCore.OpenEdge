@@ -155,6 +155,48 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.Contains("SYSCALCTABLE", sql);
     }
 
+    /// <summary>The mask is applied before a predicate following Distinct on owned elements.</summary>
+    [Fact]
+    public void CountsDistinctNestedObjects()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().Where(record => record.Details.Lines.Distinct()
+            .Count(line => line.Quantity == 3) == 1).ToQueryString();
+
+        Assert.Contains("'^/Lines'", sql);
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains("'/Quantity'", sql);
+        Assert.Contains("\"_ord\" + 2", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+    }
+
+    /// <summary>Projection keeps the original ordinal so EF can materialize the surviving object.</summary>
+    [Fact]
+    public void ProjectsDistinctOwnedElements()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().OrderBy(record => record.Id)
+            .Select(record => record.Lines.Distinct()).AsNoTracking().ToQueryString();
+
+        Assert.Contains("'^'", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("\"_ord\" + 2", sql);
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+    }
+
+    /// <summary>Complex objects use value equality without adding the ordinal to their comparison.</summary>
+    [Fact]
+    public void CountsDistinctComplexElements()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().Where(record => record.Readings.Distinct().Count() == 2).ToQueryString();
+
+        Assert.Contains("'^'", sql);
+        Assert.Contains("COUNT(*)", sql);
+        Assert.DoesNotContain("SELECT DISTINCT", sql);
+    }
+
     /// <summary>Distinct can discard EF's automatic ordinal after filtering and projecting array elements.</summary>
     [Fact]
     public void DistinctRecognizesTheOriginalArrayOrder()
