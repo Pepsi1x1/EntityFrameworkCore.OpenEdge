@@ -5,8 +5,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
@@ -213,26 +211,7 @@ namespace EntityFrameworkCore.OpenEdge.Update
         private static ResultSetMapping GetReadbackMapping(IReadOnlyModificationCommand command, out bool requiresTransaction)
         {
             requiresTransaction = command.ColumnModifications.Any(column => column.IsRead);
-            if (!requiresTransaction)
-            {
-                return ResultSetMapping.NoResults;
-            }
-
-            // A literal column default is known before INSERT. SQL defaults, computed
-            // values and keys generated on UPDATE cannot identify the written row.
-            if (!command.ColumnModifications.Any(column => column.IsKey)
-                || command.ColumnModifications.Any(column => column.IsKey && column.IsRead
-                    && (command.EntityState != EntityState.Added || column.IsWrite
-                        || column.Column is not IColumn
-                        {
-                            DefaultValueSql: null, ComputedColumnSql: null, DefaultValue: not null and not DBNull
-                        })))
-            {
-                throw new NotSupportedException(
-                    $"OpenEdge cannot retrieve a generated key for '{command.TableName}'. Supply the key before saving.");
-            }
-
-            return ResultSetMapping.LastInResultSet;
+            return requiresTransaction ? ResultSetMapping.LastInResultSet : ResultSetMapping.NoResults;
         }
     }
 }

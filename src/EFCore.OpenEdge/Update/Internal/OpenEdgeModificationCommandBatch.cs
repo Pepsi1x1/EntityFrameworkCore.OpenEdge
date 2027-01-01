@@ -284,10 +284,19 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
 
                 if (key.IsRead)
                 {
-                    // INSERT omitted this key and no parameter was bound. GetReadbackMapping
-                    // has verified a constant default. IColumn already applied its converter.
-                    object? valueFromStore = ((IColumn)key.Column!).DefaultValue;
-                    builder.Append(key.TypeMapping!.GenerateProviderValueSqlLiteral(valueFromStore));
+                    // Only a constant default identifies an omitted key before the write.
+                    // Validate every key component while preparing the batch, before execution.
+                    if (command.EntityState != EntityState.Added || key.IsWrite
+                        || key.Column is not IColumn
+                        {
+                            DefaultValueSql: null, ComputedColumnSql: null, DefaultValue: not null and not DBNull
+                        } generated)
+                    {
+                        throw UnknownGeneratedKey(command);
+                    }
+
+                    // IColumn already applied the property's converter.
+                    builder.Append(key.TypeMapping!.GenerateProviderValueSqlLiteral(generated.DefaultValue));
                     continue;
                 }
 
@@ -306,7 +315,9 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
 
             if (separator.Length == 0)
             {
-                throw new InvalidOperationException($"OpenEdge cannot locate a row of '{command.TableName}' without a key.");
+                throw forUpdate
+                    ? new InvalidOperationException($"OpenEdge cannot locate a row of '{command.TableName}' without a key.")
+                    : UnknownGeneratedKey(command);
             }
 
             if (forUpdate)
@@ -316,6 +327,10 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
 
             return builder.Build();
         }
+
+        private static NotSupportedException UnknownGeneratedKey(IReadOnlyModificationCommand command)
+            => new NotSupportedException(
+                $"OpenEdge cannot retrieve a generated key for '{command.TableName}'. Supply the key before saving.");
 
         private RelationalCommandParameterObject GetReadbackParameters(IRelationalConnection connection)
             => new RelationalCommandParameterObject(
