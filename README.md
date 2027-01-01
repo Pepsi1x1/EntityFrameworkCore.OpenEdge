@@ -130,6 +130,30 @@ modelBuilder.HasDbFunction(typeof(SalesContext).GetMethod(nameof(SalesContext.In
 
 Here `context.Inventory(7, "Parts")` queries the `Sales.WarehouseInventory` view for rows matching both filters. The view must expose the filter columns even when the result type omits them. Use this mapping only when the view can represent all required argument combinations. Built-ins and unconfigured parameterized functions keep their call syntax. OpenEdge does not support native parameterized table-valued functions.
 
+### Server-side GUIDs and trusted regular expressions
+
+These two features are independent opt-ins. They require a Java-enabled OpenEdge SQL broker
+and permission to create functions. Import `EntityFrameworkCore.OpenEdge.Storage` and execute
+the DDL from `OpenEdgeScalarFunctions.CreateGuidSql("PUB")` or
+`OpenEdgeScalarFunctions.CreateRegexSql("PUB")` once per owner, each as a separate database
+command. Replace `PUB` with the owner where the function is installed. Enable only the
+installed functions in `OnModelCreating`.
+
+```csharp
+modelBuilder.UseOpenEdgeGuidGeneration("PUB");
+modelBuilder.UseOpenEdgeTrustedJavaRegex("PUB");
+```
+
+`Guid.NewGuid()` generates a random version 4 UUID on the server for each evaluated row.
+The two-string overload `Regex.IsMatch(input, pattern)` uses Java's `Pattern` syntax and
+`Matcher.find()`. Java and .NET interpret some expressions differently. Use this option
+only with **trusted patterns and bounded inputs**. The server has no regex match timeout,
+so pathological patterns can tie up the SQL worker. Each argument must fit in a
+`VARCHAR(31995)` column.
+
+Remove the model configuration before executing the corresponding DDL from
+`OpenEdgeScalarFunctions.DropGuidSql("PUB")` or `OpenEdgeScalarFunctions.DropRegexSql("PUB")`.
+
 ### Indexed byte reads and searches
 
 For a bounded `byte[]` property, import `EntityFrameworkCore.OpenEdge.Storage` and call

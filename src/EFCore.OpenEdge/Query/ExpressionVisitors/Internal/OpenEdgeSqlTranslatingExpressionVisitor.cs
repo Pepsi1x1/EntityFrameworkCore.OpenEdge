@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Query.ExpressionTranslators.Internal;
+using EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -55,11 +56,13 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             if (methodCallExpression.Method.DeclaringType == typeof(string)
                 && methodCallExpression.Method.Name == nameof(string.Join)
-                && methodCallExpression.Arguments is [Expression delimiter, NewArrayExpression items]
+                && methodCallExpression.Arguments is [Expression delimiter, NewArrayExpression { NodeType: ExpressionType.NewArrayInit } items]
                 && items.Type == typeof(string[]) && delimiter.Type == typeof(string)
                 && this.Visit(delimiter) is SqlExpression separator)
             {
-                SqlExpression empty = this._sql.Constant(string.Empty);
+                RelationalTypeMapping mapping = base.Dependencies.TypeMappingSource.GetMapping(typeof(string));
+                SqlExpression empty = this._sql.Constant(string.Empty, mapping);
+                separator = this._sql.Coalesce(separator, empty);
                 SqlExpression? result = null;
                 foreach (Expression item in items.Expressions)
                 {
@@ -75,12 +78,22 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     }
                     else
                     {
-                        result = this._sql.Add(result, separator);
-                        result = this._sql.Add(result, text);
+                        result = Append(Append(result, separator), text);
                     }
                 }
 
                 return result ?? empty;
+
+                SqlExpression Append(SqlExpression left, SqlExpression right)
+                {
+                    // Summing the declared capacities of bounded inputs would
+                    // falsely infer a CLOB. Type the result without casting the SQL
+                    // operands, and preserve the LOB guard on genuine LOB inputs.
+                    RelationalTypeMapping? target = OpenEdgeLargeObject.IsLargeObject(left.TypeMapping) ? left.TypeMapping
+                        : OpenEdgeLargeObject.IsLargeObject(right.TypeMapping) ? right.TypeMapping
+                        : mapping;
+                    return this._sql.Add(left, right, target);
+                }
             }
 
             return base.VisitMethodCall(methodCallExpression);
