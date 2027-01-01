@@ -308,20 +308,26 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             }
 
             // EF supplies an Int32 zero for SUM's fallback even when SUM returns long.
-            // OpenEdge infers the width of COALESCE from its last argument, so casting
-            // the finished COALESCE would overflow before the cast can run.
+            // OpenEdge infers the width of COALESCE from its last argument. Type
+            // the fallback before evaluation so a UInt32 can fit and a SMALLINT
+            // result still reaches the reader as Int16.
             if (sqlFunctionExpression is
                 {
                     IsBuiltIn: true,
                     Name: "COALESCE",
                     Arguments: [SqlExpression value, SqlConstantExpression fallback]
-                } && value.Type == typeof(long))
+                })
             {
-                RelationalTypeMapping mapping = this._typeMappingSource.GetMapping(typeof(long));
-                SqlUnaryExpression wideFallback = new SqlUnaryExpression(
-                    ExpressionType.Convert, fallback, typeof(long), mapping);
-                SqlFunctionExpression coalesce = sqlFunctionExpression.Update(null, [value, wideFallback]);
-                return base.VisitSqlFunction(coalesce);
+                RelationalTypeMapping? mapping = value.Type == typeof(long)
+                    ? this._typeMappingSource.GetMapping(typeof(long))
+                    : value.TypeMapping;
+                if (mapping?.DbType is DbType.Int16 or DbType.Int64)
+                {
+                    SqlUnaryExpression typedFallback = new SqlUnaryExpression(
+                        ExpressionType.Convert, fallback, value.Type, mapping);
+                    SqlFunctionExpression coalesce = sqlFunctionExpression.Update(null, [value, typedFallback]);
+                    return base.VisitSqlFunction(coalesce);
+                }
             }
 
             // OpenEdge returns BIGINT for COUNT and DECIMAL for an integral SUM.
@@ -433,12 +439,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 return base.VisitProjection(projection.Update(value));
             }
 
-            if (value is SqlConstantExpression { Value: null, TypeMapping: { } mapping })
+            if (value.TypeMapping is { } mapping
+                && (value is SqlConstantExpression { Value: null }
+                    || value is SqlConstantExpression or CaseExpression && mapping.DbType is DbType.Int16 or DbType.Int64))
             {
-                // OpenEdge rejects an untyped NULL in a SELECT list. A typed NULL also preserves
-                // the column shape across UNION branches for table-per-concrete-type models.
-                SqlUnaryExpression typedNull = new SqlUnaryExpression(ExpressionType.Convert, value, value.Type, mapping);
-                return base.VisitProjection(projection.Update(typedNull));
+                // A typed NULL preserves the column across UNION branches. OpenEdge
+                // also reports integer literals and CASE results as INTEGER unless
+                // the projection specifies the width expected by EF's typed reader.
+                SqlUnaryExpression typed = new SqlUnaryExpression(ExpressionType.Convert, value, value.Type, mapping);
+                return base.VisitProjection(projection.Update(typed));
             }
 
             if (value.Type != typeof(bool) || value.TypeMapping?.Converter != null)
