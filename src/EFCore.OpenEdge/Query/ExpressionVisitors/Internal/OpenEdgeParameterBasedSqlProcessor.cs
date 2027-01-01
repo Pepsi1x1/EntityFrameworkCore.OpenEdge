@@ -33,7 +33,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             OpenEdgeSqlExpressionVisitor visitor = new OpenEdgeSqlExpressionVisitor(
                 base.Dependencies.SqlExpressionFactory,
                 base.Dependencies.TypeMappingSource,
-                parametersDecorator);
+                parametersDecorator,
+                base.Parameters.UseRelationalNulls);
 
             Expression query = visitor.Visit(processed);
             return visitor.Aliases?.Rewrite(query) ?? query;
@@ -42,7 +43,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         private sealed class OpenEdgeSqlExpressionVisitor(
             ISqlExpressionFactory sql,
             IRelationalTypeMappingSource mappings,
-            ParametersCacheDecorator parameters) : ExpressionVisitor
+            ParametersCacheDecorator parameters,
+            bool useRelationalNulls) : ExpressionVisitor
         {
             private bool _inProjection;
             private bool _inBitwise;
@@ -121,6 +123,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
+                    ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
                     UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
                     PredicateJoinExpressionBase join => join.Update(join.Table, this.AsPredicate(join.JoinPredicate)),
                     SqlBinaryExpression binary => this.ProcessBinary(binary),
@@ -267,6 +270,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 if (arguments is [SqlExpression predicate, SqlConstantExpression { Value: false }]
                     && OpenEdgeSearchCondition.IsPredicate(predicate))
                 {
+                    if (predicate is InExpression membership && OpenEdgeNullMembership.Match(membership, sql) is { } exists)
+                    {
+                        return exists;
+                    }
+
                     // CASE WHEN already falls back to false for both FALSE and UNKNOWN.
                     return this.AsCaseResult(predicate);
                 }
@@ -294,10 +302,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     CaseWhenClause clause = conditional.WhenClauses[i];
                     SqlExpression test = operand == null
                         ? this.AsPredicate(clause.Test) : this.AsCaseResult(clause.Test, preserveUnknown: true);
-                    cases[i] = new CaseWhenClause(test, this.AsCaseResult(clause.Result));
+                    cases[i] = new CaseWhenClause(test, this.AsCaseResult(clause.Result, preserveUnknown: true));
                 }
 
-                SqlExpression? fallback = conditional.ElseResult == null ? null : this.AsCaseResult(conditional.ElseResult);
+                SqlExpression? fallback = conditional.ElseResult == null
+                    ? null : this.AsCaseResult(conditional.ElseResult, preserveUnknown: true);
                 return conditional.Update(operand, cases, fallback);
             }
 
@@ -339,6 +348,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 if (OpenEdgeSearchCondition.IsPredicate(expression))
                 {
+                    if (useRelationalNulls)
+                    {
+                        return this.AsCaseResult(expression, preserveUnknown: true);
+                    }
+
                     SqlExpression one = this.IntegerLiteral(true);
                     SqlExpression zero = this.IntegerLiteral(false);
                     CaseWhenClause clause = new CaseWhenClause(expression, one);
