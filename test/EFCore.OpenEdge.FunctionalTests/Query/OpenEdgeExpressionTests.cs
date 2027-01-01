@@ -11,6 +11,21 @@ namespace EFCore.OpenEdge.FunctionalTests.Query
     /// </summary>
     public sealed class OpenEdgeExpressionTests : ECommerceTestBase
     {
+        /// <summary>An unordered page limits the number of writes even when the engine decorrelates the key query.</summary>
+        [Fact]
+        public void UnorderedPagesBoundBothBulkUpdatesAndDeletes()
+        {
+            using ECommerceTestContext context = base.CreateContext();
+            int updated = context.Customers.Where(customer => customer.Id >= 3).Take(4)
+                .ExecuteUpdate(setters => setters.SetProperty(customer => customer.Age, 88));
+            Assert.Equal(4, updated);
+            Assert.Equal(4, context.Customers.Count(customer => customer.Age == 88));
+
+            int deleted = context.Customers.Where(customer => customer.Id >= 7).Skip(2).Take(1).ExecuteDelete();
+            Assert.Equal(1, deleted);
+            Assert.Equal(9, context.Customers.Count());
+        }
+
         /// <summary>A missing scalar Boolean must fall back to the predicate for that customer.</summary>
         [Fact]
         public void MissingScalarBooleanFallsBackToAComparison()

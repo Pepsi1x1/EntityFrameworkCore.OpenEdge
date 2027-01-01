@@ -27,6 +27,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         public override Expression Process(Expression queryExpression, ParametersCacheDecorator parametersDecorator)
         {
             Expression processed = base.Process(queryExpression, parametersDecorator);
+            if (processed is UpdateExpression or DeleteExpression)
+            {
+                processed = new OpenEdgeDmlPaging().Visit(processed);
+            }
+
             processed = OpenEdgeScalarCorrelation.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             processed = OpenEdgeTopPerPartition.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             processed = OpenEdgeOrdering.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
