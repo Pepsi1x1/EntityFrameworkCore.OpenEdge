@@ -203,11 +203,9 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         private static bool IsIndependent(TableExpressionBase table)
             => table is TableExpression
-                || table is SelectExpression
-                {
-                    Alias: not null, Tables: [TableExpression, ..],
-                    Orderings.Count: 0, Offset: null, Limit: null
-                } child && IsLocal(child, child, child.Predicate, parent: null);
+                || table is SelectExpression { Alias: not null, Tables: [TableExpression, ..] } child
+                && (child.Orderings.Count == 0 || child.Limit != null || child.Offset != null)
+                && IsLocal(child, child, child.Predicate, parent: null);
 
         private static bool IsGroupedCollection(SelectExpression select)
             => select is { Tables: [TableExpression], Offset: null, Limit: null, Orderings.Count: 0, Having: null }
@@ -410,8 +408,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 {
                     IsBuiltIn: true, Instance: null, Name: "COUNT", Arguments: [SqlFragmentExpression { Sql: "*" }]
                 };
+                // FirstOrDefault over an independent document also projects a presence
+                // marker. Keep it inside the page so a missing row still yields NULL.
+                bool localProjection = parent == null && IsLocal(projection.Expression, aliases);
                 if (projection.Alias.Length == 0 || !names.Add(projection.Alias)
-                    || !count && !IsLocalColumn(projection.Expression, aliases))
+                    || !count && !localProjection && !IsLocalColumn(projection.Expression, aliases))
                 {
                     return false;
                 }
@@ -457,6 +458,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             {
                 null or SqlConstantExpression or SqlParameterExpression => true,
                 ColumnExpression column => aliases.Contains(column.TableAlias),
+                JsonScalarExpression { Path.Count: 0 } document => IsLocal(document.Json, aliases),
                 CaseExpression guarded => IsLocalColumn(guarded, aliases),
                 SqlBinaryExpression binary => IsLocal(binary.Left, aliases) && IsLocal(binary.Right, aliases),
                 SqlUnaryExpression unary => IsLocal(unary.Operand, aliases),

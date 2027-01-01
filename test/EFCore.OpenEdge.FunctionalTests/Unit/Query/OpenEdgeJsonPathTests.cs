@@ -119,6 +119,24 @@ public sealed class OpenEdgeJsonPathTests
         Assert.DoesNotContain("COUNT(", sql);
     }
 
+    /// <summary>A page with no outer reference keeps its own order and its empty-row marker.</summary>
+    [Fact]
+    public void ProjectsFirstIndependentDocumentThroughAnOptionalJoin()
+    {
+        DbContextOptions<TicketContext> options = new DbContextOptionsBuilder<TicketContext>()
+            .UseOpenEdge("DSN=Offline").Options;
+        using TicketContext context = new TicketContext(options);
+        IQueryable<Ticket> tickets = context.Set<Ticket>().AsNoTracking();
+        string sql = tickets.OrderBy(ticket => ticket.Id)
+            .Select(ticket => tickets.OrderBy(other => other.Id).Select(other => other.Details).FirstOrDefault())
+            .ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("FETCH FIRST 1 ROWS ONLY", sql);
+        Assert.Contains("ORDER BY", sql);
+    }
+
     private sealed class TicketContext(DbContextOptions<TicketContext> options) : DbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
