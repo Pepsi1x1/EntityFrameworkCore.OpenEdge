@@ -25,6 +25,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         private static SelectExpression RewriteSelect(SelectExpression select, ISqlExpressionFactory sql)
         {
+            select = OrderByFirstChild(select, sql);
+
             // Only FROM sources can acquire another column without changing a scalar,
             // IN, EXISTS or set-operation operand. Parent projections name their columns.
             TableExpressionBase[]? tables = null;
@@ -102,6 +104,45 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 projections ?? select.Projection, orderings ?? select.Orderings, select.Offset, select.Limit);
         }
 
+        private static SelectExpression OrderByFirstChild(SelectExpression select, ISqlExpressionFactory sql)
+        {
+            if (select is not
+                {
+                    Alias: null, Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table],
+                    Orderings: [{ Expression: ScalarSubqueryExpression scalar } order],
+                    IsDistinct: false, GroupBy.Count: 0, Offset: null, Limit: null
+                }
+                || !OpenEdgeOrderedScalar.IsUnorderedFirstChild(scalar.Subquery)
+                || scalar.Subquery.Projection[0].Expression is not ColumnExpression { IsNullable: false })
+            {
+                return select;
+            }
+
+            // OpenEdge sorts NULL last. A required child column is null exactly
+            // when no child exists. Sort that bucket first for ascending LINQ
+            // order, then compare values and break ties by the projected parent key.
+            SelectExpression child = scalar.Subquery;
+            SelectExpression candidates = child.Update(child.Tables, child.Predicate, [], null, [], [], null, null);
+            OrderingExpression present = new OrderingExpression(sql.Exists(candidates), order.IsAscending);
+            List<OrderingExpression> orderings = [present, order];
+            foreach (IColumn part in key.Columns)
+            {
+                ColumnExpression? column = ProjectedColumn(select, table, part);
+                if (column == null)
+                {
+                    return select;
+                }
+
+                orderings.Add(new OrderingExpression(column, ascending: true));
+            }
+
+            return select.Update(select.Tables, select.Predicate, [], select.Having, select.Projection, orderings, null, null);
+        }
+
+        private static ColumnExpression? ProjectedColumn(SelectExpression select, TableExpression table, IColumn part)
+            => select.Projection.Select(item => item.Expression).OfType<ColumnExpression>()
+                .FirstOrDefault(item => item.TableAlias == table.Alias && item.Name == part.Name);
+
         private static List<OrderingExpression>? CompleteKeyOrder(SelectExpression select)
         {
             // OpenEdge can return ties in physical record order, which can change after
@@ -128,8 +169,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             List<OrderingExpression> orderings = new List<OrderingExpression>(select.Orderings);
             for (int i = 0; i < key.Columns.Count; i++)
             {
-                ColumnExpression? column = select.Projection.Select(item => item.Expression).OfType<ColumnExpression>()
-                    .FirstOrDefault(item => item.TableAlias == table.Alias && item.Name == key.Columns[i].Name);
+                ColumnExpression? column = ProjectedColumn(select, table, key.Columns[i]);
                 if (column == null)
                 {
                     return null;

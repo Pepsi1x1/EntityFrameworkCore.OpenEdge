@@ -25,26 +25,51 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression independent = RewriteIndependentSources(select, sql);
             independent = RewriteFilteredPages(independent, sql);
             SelectExpression rewritten = RewriteChildPage(independent, sql, mappings);
-            if (select.Tables is not [SelectExpression owner, CrossApplyExpression or InnerJoinExpression, ..]
-                || rewritten.Tables[1] is not (InnerJoinExpression or CrossJoinExpression)
-                || !IsOrderedParentPage(owner))
+            // OpenEdge can apply a join or an outer filter before a derived FETCH.
+            // Restrict each independent page in its own scope before composing it.
+            TableExpressionBase[]? tables = null;
+            for (int i = 0; i < rewritten.Tables.Count; i++)
             {
-                return rewritten;
+                TableExpressionBase table = rewritten.Tables[i];
+                SelectExpression? page = table switch
+                {
+                    SelectExpression source when rewritten.Predicate != null
+                        || rewritten.Tables is [_, InnerJoinExpression or CrossJoinExpression, ..] => source,
+                    CrossJoinExpression { Table: SelectExpression source } => source,
+                    _ => null
+                };
+                if (page == null || !IsOrderedParentPage(page))
+                {
+                    continue;
+                }
+
+                SelectExpression? restricted = CreateWindow(page, page.Predicate, [], null, sql, mappings);
+                if (restricted == null)
+                {
+                    return select;
+                }
+
+                tables ??= [.. rewritten.Tables];
+                tables[i] = table is CrossJoinExpression join ? join.Update(restricted) : restricted;
             }
 
-            // OpenEdge can apply an inner join before a derived FETCH, including joins
-            // already translated by EF. Rank the parent independently, using exactly
-            // the root query's deterministic order.
-            SelectExpression? restricted = CreateWindow(owner, owner.Predicate, [], null, sql, mappings);
-            if (restricted == null)
+            return tables == null
+                ? rewritten
+                : rewritten.Update(tables, rewritten.Predicate, rewritten.GroupBy, rewritten.Having,
+                    rewritten.Projection, rewritten.Orderings, rewritten.Offset, rewritten.Limit);
+        }
+
+        internal static InExpression Rewrite(
+            InExpression membership, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        {
+            // IN must test membership in the page, not the entire underlying set.
+            if (membership.Subquery is not { } page || !IsOrderedParentPage(page))
             {
-                return select;
+                return membership;
             }
 
-            TableExpressionBase[] tables = [.. rewritten.Tables];
-            tables[0] = restricted;
-            return rewritten.Update(tables, rewritten.Predicate, rewritten.GroupBy, rewritten.Having,
-                rewritten.Projection, rewritten.Orderings, rewritten.Offset, rewritten.Limit);
+            SelectExpression? restricted = CreateWindow(page, page.Predicate, [], null, sql, mappings);
+            return restricted == null ? membership : membership.Update(membership.Item, restricted);
         }
 
         private static bool IsOrderedParentPage(SelectExpression parent)

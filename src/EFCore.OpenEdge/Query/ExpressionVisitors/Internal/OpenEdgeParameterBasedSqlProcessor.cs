@@ -144,6 +144,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     ScalarSubqueryExpression scalar => this.ProcessScalar(scalar),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     InExpression membership => this.ProcessMembership(membership),
+                    ExistsExpression exists when exists.Subquery.Offset != null
+                        || exists.Subquery.Tables is [SelectExpression { Tables.Count: 0 }, LeftJoinExpression]
+                        => OpenEdgeBoundedSubquery.Rewrite(exists, sql, mappings),
+                    SqlUnaryExpression { OperatorType: ExpressionType.Equal or ExpressionType.NotEqual, Operand: ScalarSubqueryExpression } comparison
+                        => OpenEdgeBoundedSubquery.Rewrite(comparison, sql),
                     ExistsExpression { Subquery.GroupBy.Count: > 0 } exists => OpenEdgeGroupedExists.Rewrite(exists, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),
                     UpdateExpression update => OpenEdgeUpdatePredicate.Rewrite(update, sql),
@@ -170,7 +175,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     membership = membership.Update(item, membership.Subquery, membership.Values, membership.ValuesParameter);
                 }
 
-                return membership;
+                return membership.Subquery == null ? membership : OpenEdgePagedApply.Rewrite(membership, sql, mappings);
             }
 
             private SqlExpression ProcessScalar(ScalarSubqueryExpression scalar)

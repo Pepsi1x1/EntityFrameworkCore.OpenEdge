@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Query.Sql.Internal;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -97,9 +98,47 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         internal static ScalarSubqueryExpression RewriteIndex(
             ScalarSubqueryExpression scalar, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
-            => scalar.Subquery.Offset is ColumnExpression index && index.Type == typeof(int)
-                ? RankAt(scalar, index.TableAlias, index, sql, mappings) ?? scalar
-                : scalar;
+        {
+            SelectExpression child = scalar.Subquery;
+            if (child.Offset is ColumnExpression index && index.Type == typeof(int))
+            {
+                return RankAt(scalar, index.TableAlias, index, sql, mappings) ?? scalar;
+            }
+
+            if (!IsUnorderedFirstChild(child)
+                || child.Tables is not [TableExpression { Table: ITable { PrimaryKey: { } key } } table])
+            {
+                return scalar;
+            }
+
+            // OpenEdge can scan an FK index in either physical record order.
+            // Keep independently projected values from the same first child
+            // by using its complete primary key when no order was specified.
+            List<OrderingExpression> order = new List<OrderingExpression>();
+            foreach (IColumn column in key.Columns)
+            {
+                ColumnExpression part = new ColumnExpression(column.Name, table.Alias, column, column.ProviderClrType,
+                    column.StoreTypeMapping, nullable: false);
+                order.Add(new OrderingExpression(part, ascending: true));
+            }
+
+            return scalar.Update(child.Update(child.Tables, child.Predicate, [], null,
+                child.Projection, order, null, child.Limit));
+        }
+
+        internal static bool IsUnorderedFirstChild(SelectExpression child)
+            => child is
+            {
+                Alias: null, Tables: [TableExpression table], Orderings.Count: 0, GroupBy.Count: 0,
+                IsDistinct: false, Having: null, Offset: null, Limit: SqlConstantExpression { Value: 1 },
+                Projection: [{ Expression: ColumnExpression value }],
+                Predicate: SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression first, Right: ColumnExpression second
+                }
+            }
+            && value.TableAlias == table.Alias
+            && (first.TableAlias == table.Alias) != (second.TableAlias == table.Alias);
 
         private static ScalarSubqueryExpression? RankAt(ScalarSubqueryExpression scalar, string parent,
             ColumnExpression? index, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
