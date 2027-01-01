@@ -26,6 +26,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
         public override Expression Process(Expression queryExpression, ParametersCacheDecorator parametersDecorator)
         {
             Expression processed = base.Process(queryExpression, parametersDecorator);
+            processed = OpenEdgeOrdering.Rewrite(processed, base.Dependencies.SqlExpressionFactory);
             OpenEdgeSqlExpressionVisitor visitor = new OpenEdgeSqlExpressionVisitor(
                 base.Dependencies.SqlExpressionFactory,
                 base.Dependencies.TypeMappingSource,

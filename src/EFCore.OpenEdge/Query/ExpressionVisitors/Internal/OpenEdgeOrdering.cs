@@ -1,0 +1,168 @@
+#nullable enable
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Query;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+
+namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
+{
+    /// <summary>Resolves scalar subquery sort keys through their one-based SELECT positions.</summary>
+    internal static class OpenEdgeOrdering
+    {
+        internal static Expression Rewrite(Expression query, ISqlExpressionFactory sql)
+            => query switch
+            {
+                SelectExpression select => RewriteSelect(select, sql),
+                ShapedQueryExpression { QueryExpression: SelectExpression select } shaped =>
+                    shaped.Update(RewriteSelect(select, sql), shaped.ShaperExpression),
+                _ => query
+            };
+
+        private static SelectExpression RewriteSelect(SelectExpression select, ISqlExpressionFactory sql)
+        {
+            // Only FROM sources can acquire another column without changing a scalar,
+            // IN, EXISTS or set-operation operand. Parent projections name their columns.
+            TableExpressionBase[]? tables = null;
+            bool canAppend = select.Projection.Count > 0 && !select.IsDistinct && select.GroupBy.Count == 0;
+            for (int i = 0; i < select.Tables.Count; i++)
+            {
+                TableExpressionBase source = select.Tables[i];
+                TableExpressionBase table = source is JoinExpressionBase join ? join.Table : source;
+                if (table is SetOperationBase)
+                {
+                    canAppend = false;
+                }
+
+                if (table is not SelectExpression derived || source is OuterApplyExpression or CrossApplyExpression
+                    || !HasNamedColumns(derived))
+                {
+                    continue;
+                }
+
+                SelectExpression rewritten = RewriteSelect(derived, sql);
+                if (rewritten != derived)
+                {
+                    tables ??= [.. select.Tables];
+                    tables[i] = source is JoinExpressionBase joined ? joined.Update(rewritten) : rewritten;
+                }
+            }
+
+            List<ProjectionExpression>? projections = null;
+            List<OrderingExpression>? orderings = null;
+            for (int i = 0; i < select.Orderings.Count; i++)
+            {
+                OrderingExpression ordering = select.Orderings[i];
+                SqlExpression key = ordering.Expression;
+                if (key is SqlConstantExpression or SqlParameterExpression or SqlFragmentExpression { Sql: "(SELECT 1)" })
+                {
+                    // EF renders constant paging orderings as (SELECT 1). All rows
+                    // compare equal, and OpenEdge permits OFFSET without ORDER BY.
+                    orderings ??= select.Orderings.Take(i).ToList();
+                    continue;
+                }
+
+                if (key.Type != typeof(bool) && ContainsScalarSubquery(key))
+                {
+                    int position = FindPosition(projections ?? select.Projection, key);
+                    if (position == 0 && canAppend)
+                    {
+                        // Keep every existing materializer ordinal. The regular projection
+                        // visitor will also handle parameters and sensitive logging here.
+                        projections ??= [.. select.Projection];
+                        string alias = CreateAlias(projections);
+                        projections.Add(new ProjectionExpression(key, alias));
+                        position = projections.Count;
+                    }
+
+                    if (position != 0)
+                    {
+                        orderings ??= select.Orderings.Take(i).ToList();
+                        string ordinal = position.ToString(CultureInfo.InvariantCulture);
+                        ordering = ordering.Update(sql.Fragment(ordinal));
+                    }
+                }
+
+                orderings?.Add(ordering);
+            }
+
+            if (tables == null && orderings == null)
+            {
+                return select;
+            }
+
+            return select.Update(tables ?? select.Tables, select.Predicate, select.GroupBy, select.Having,
+                projections ?? select.Projection, orderings ?? select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static bool ContainsScalarSubquery(SqlExpression expression)
+            => expression switch
+            {
+                ScalarSubqueryExpression => true,
+                SqlUnaryExpression { OperatorType: ExpressionType.Convert or ExpressionType.Negate } unary
+                    => ContainsScalarSubquery(unary.Operand),
+                SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Add or ExpressionType.Subtract or ExpressionType.Multiply
+                        or ExpressionType.Divide or ExpressionType.Modulo
+                } binary => ContainsScalarSubquery(binary.Left) || ContainsScalarSubquery(binary.Right),
+                SqlFunctionExpression { IsBuiltIn: true, Name: "COALESCE", Arguments: { } arguments }
+                    => arguments.Any(ContainsScalarSubquery),
+                _ => false
+            };
+
+        private static bool HasNamedColumns(SelectExpression select)
+        {
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProjectionExpression projection in select.Projection)
+            {
+                if (projection.Alias.Length == 0 || !names.Add(projection.Alias))
+                {
+                    return false;
+                }
+            }
+
+            return select.Projection.Count > 0;
+        }
+
+        private static string CreateAlias(IReadOnlyList<ProjectionExpression> projections)
+        {
+            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ProjectionExpression projection in projections)
+            {
+                names.Add(projection.Alias);
+                if (projection.Expression is ColumnExpression column)
+                {
+                    names.Add(column.Name);
+                }
+            }
+
+            int suffix = projections.Count;
+            string alias;
+            do
+            {
+                alias = "oe_order_" + suffix.ToString(CultureInfo.InvariantCulture);
+                suffix++;
+            }
+            while (names.Contains(alias));
+
+            return alias;
+        }
+
+        private static int FindPosition(IReadOnlyList<ProjectionExpression> projections, SqlExpression key)
+        {
+            for (int i = 0; i < projections.Count; i++)
+            {
+                if (key.Equals(projections[i].Expression))
+                {
+                    return i + 1;
+                }
+            }
+
+            return 0;
+        }
+    }
+}
