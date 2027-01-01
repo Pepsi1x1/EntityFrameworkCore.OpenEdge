@@ -134,6 +134,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return visited switch
                 {
                     SelectExpression select => this.ProcessSelect(select),
+                    ScalarSubqueryExpression scalar => OpenEdgeOrderedScalar.RewriteIndex(scalar, sql, mappings),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     ExistsExpression { Subquery.GroupBy.Count: > 0 } exists => OpenEdgeGroupedExists.Rewrite(exists, sql, mappings),
                     ExistsExpression exists => OpenEdgeNullMembership.Rewrite(exists, sql),

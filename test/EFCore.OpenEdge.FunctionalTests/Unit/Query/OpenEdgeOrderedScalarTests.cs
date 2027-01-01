@@ -50,6 +50,23 @@ public sealed class OpenEdgeOrderedScalarTests
         Assert.Contains("FETCH FIRST 1 ROWS ONLY", sql);
     }
 
+    /// <summary>A parent-dependent index selects one row from the filtered child partition.</summary>
+    [Fact]
+    public void ConvertsTheParentIndexToAOneBasedRank()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.Where(customer => customer.Orders
+            .Where(order => order.Id > 1)
+            .OrderBy(order => order.Id)
+            .Select(order => order.Status)
+            .ElementAt(customer.Id) == "Paid").ToQueryString();
+
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"Id\" > 1", sql);
+        Assert.Matches("\"oe_rank_\\w+\"[.]\"CustomerId\" = \"\\w+\"[.]\"CustomerId\"", sql);
+        Assert.Matches("CAST\\(\"\\w+\"[.]\"Id\" AS (?i:bigint)\\) \\+ 1", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()

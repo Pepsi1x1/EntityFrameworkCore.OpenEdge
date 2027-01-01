@@ -81,7 +81,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
                 ProjectionExpression projection = select.Projection[position - 1];
                 if (projection.Expression is ScalarSubqueryExpression scalar
-                    && RankFirst(scalar, parent.Alias, sql, mappings) is { } ranked)
+                    && scalar.Subquery.Offset == null
+                    && RankAt(scalar, parent.Alias, null, sql, mappings) is { } ranked)
                 {
                     projections ??= [.. select.Projection];
                     projections[position - 1] = projection.Update(ranked);
@@ -94,21 +95,27 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     projections, select.Orderings, select.Offset, select.Limit);
         }
 
-        private static ScalarSubqueryExpression? RankFirst(
-            ScalarSubqueryExpression scalar, string parent, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+        internal static ScalarSubqueryExpression RewriteIndex(
+            ScalarSubqueryExpression scalar, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
+            => scalar.Subquery.Offset is ColumnExpression index && index.Type == typeof(int)
+                ? RankAt(scalar, index.TableAlias, index, sql, mappings) ?? scalar
+                : scalar;
+
+        private static ScalarSubqueryExpression? RankAt(ScalarSubqueryExpression scalar, string parent,
+            ColumnExpression? index, ISqlExpressionFactory sql, IRelationalTypeMappingSource mappings)
         {
             SelectExpression child = scalar.Subquery;
-            if (child.Alias != null || child.Tables is not [TableExpression table] || table.Alias == parent
-                || child.Projection is not [{ Expression: ColumnExpression value }] || value.TableAlias != table.Alias
+            if (child.Alias != null || child.Tables is not [{ Alias: { } alias }] || alias == parent
+                || child.Projection is not [{ Expression: ColumnExpression value }] || value.TableAlias != alias
                 || child.IsDistinct || child.GroupBy.Count != 0 || child.Having != null || child.Predicate == null
-                || child.Limit is not SqlConstantExpression { Value: 1 } || child.Offset != null || child.Orderings.Count == 0)
+                || child.Limit is not SqlConstantExpression { Value: 1 } || child.Orderings.Count == 0)
             {
                 return null;
             }
 
             List<SqlExpression> partitions = new List<SqlExpression>();
             SqlExpression? filter = null;
-            if (!Split(child.Predicate, parent, table.Alias, partitions, ref filter, sql) || partitions.Count == 0)
+            if (!Split(child.Predicate, parent, alias, partitions, ref filter, sql) || partitions.Count == 0)
             {
                 return null;
             }
@@ -132,8 +139,17 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
             SelectExpression ranked = child.Update(rank.Tables, throughCurrent, [], null, [total], [], null, null);
             ScalarSubqueryExpression position = new ScalarSubqueryExpression(ranked);
             SqlExpression one = sql.Constant(1L, number);
-            SqlExpression first = sql.Equal(position, one);
-            SqlExpression predicate = sql.AndAlso(child.Predicate, first);
+            // OFFSET is zero-based. Widen before incrementing so an Int32.MaxValue
+            // index yields an empty scalar rather than overflowing in the database.
+            SqlExpression target = one;
+            if (index != null)
+            {
+                SqlExpression offset = sql.Convert(index, typeof(long), number);
+                target = sql.Add(offset, one, number);
+            }
+
+            SqlExpression atIndex = sql.Equal(position, target);
+            SqlExpression predicate = sql.AndAlso(child.Predicate, atIndex);
             SelectExpression result = child.Update(child.Tables, predicate, [], null, child.Projection, [], null, null);
             return scalar.Update(result);
         }
