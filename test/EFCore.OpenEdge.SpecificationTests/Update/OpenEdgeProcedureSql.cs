@@ -141,9 +141,10 @@ internal static class OpenEdgeProcedureSql
         "Child1_Insert", "(IN pId INTEGER, IN pChild INTEGER)",
         "INSERT INTO __OWNER__.Child1(Id, Child1Property) VALUES(?, ?)", ["pId", "pChild"]);
 
-    internal static string InsertTpc => Insert(
+    internal static string InsertTpc => InsertParent + BATCH_SEPARATOR + Procedure(
         "Child1_Insert", "(OUT pId INTEGER, IN pName VARCHAR(255), IN pChild INTEGER)",
-        "INSERT INTO __OWNER__.Child1(Id, Name, Child1Property) VALUES(?, ?, ?)", ["generated", "pName", "pChild"]);
+        "INSERT INTO __OWNER__.Child1(Id, Name, Child1Property) VALUES(?, ?, ?)", ["generated", "pName", "pChild"],
+        "pId = generated;", ALLOCATE_KEY);
 
     internal static string InsertAdditional => Insert(
         "Property_Insert", "(IN pName VARCHAR(255), OUT pId INTEGER, IN pValue INTEGER)",
