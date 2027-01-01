@@ -90,6 +90,56 @@ public sealed class OpenEdgeInlineCollectionScalarTests
         Assert.Contains("\"_ord\"", sql);
     }
 
+    /// <summary>Every inline row repeats the result, even if its value is never read.</summary>
+    [Fact]
+    public void RetainsUnreferencedRowsAsACrossJoin()
+    {
+        using InlineContext context = new InlineContext();
+        string sql = context.Set<Entry>()
+            .SelectMany(entry => new[] { "a", "a" }.Select(value => entry)).ToQueryString();
+
+        Assert.Contains("CROSS JOIN", sql);
+        Assert.Contains("UNION ALL", sql);
+        Assert.DoesNotContain("APPLY", sql);
+    }
+
+    /// <summary>Computed offsets compare against ordinals using the current parameter values.</summary>
+    [Fact]
+    public void ComputesIndexInTheOrdinalPredicate()
+    {
+        using InlineContext context = new InlineContext();
+        string[] values = ["one", "two"];
+        IQueryable<string> query = context.Set<Entry>().Select(entry => entry.Id != 0
+            ? values[entry.Number % 2] : "foo");
+
+        string sql = query.ToQueryString();
+        Assert.Contains("\"_ord\" = ", sql);
+        Assert.Contains("CAST(MOD(", sql);
+        Assert.Contains("'one'", sql);
+        Assert.Contains("'two'", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+
+        values = ["O'Neil", "four"];
+        string updated = query.ToQueryString();
+        Assert.Contains("'O''Neil'", updated);
+        Assert.Contains("'four'", updated);
+        Assert.DoesNotContain("'one'", updated);
+    }
+
+    /// <summary>A computed index in a correlated list keeps all values in the same scope.</summary>
+    [Fact]
+    public void ComputesIndexWithCorrelatedRows()
+    {
+        using InlineContext context = new InlineContext();
+        string sql = context.Set<Entry>()
+            .Select(entry => new[] { 1, entry.Number, 3 }[(entry.Id + 1) % 3]).ToQueryString();
+
+        Assert.Contains("CASE", sql);
+        Assert.Contains("MOD(", sql);
+        Assert.DoesNotContain("OFFSET", sql);
+        Assert.DoesNotContain("SYSCALCTABLE", sql);
+    }
+
     private sealed class InlineContext : DbContext
     {
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)

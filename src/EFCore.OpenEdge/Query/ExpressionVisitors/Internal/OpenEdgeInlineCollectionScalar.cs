@@ -11,6 +11,20 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Evaluates inline integer collections whose rows refer to the containing query.</summary>
 internal static class OpenEdgeInlineCollectionScalar
 {
+    // OpenEdge requires a literal OFFSET. Arithmetic on the enclosing row
+    // can instead be compared to a VALUES ordinal. Reject references to
+    // the ordinal source itself and operations that may vary between rows.
+    internal static bool IsOuterIndex(SqlExpression expression, string sourceAlias)
+        => expression is ColumnExpression column && column.TableAlias != sourceAlias
+            || expression is SqlBinaryExpression
+            {
+                OperatorType: ExpressionType.Add or ExpressionType.Subtract or ExpressionType.Multiply
+                    or ExpressionType.Divide or ExpressionType.Modulo
+            } binary && binary.Type == typeof(int) && binary.TypeMapping?.Converter == null
+            && (IsOuterIndex(binary.Left, sourceAlias) || binary.Left is SqlConstantExpression { Value: int })
+            && (IsOuterIndex(binary.Right, sourceAlias) || binary.Right is SqlConstantExpression { Value: int })
+            && (binary.Left is not SqlConstantExpression || binary.Right is not SqlConstantExpression);
+
     internal static SqlExpression? Translate(ScalarSubqueryExpression scalar, ISqlExpressionFactory sql,
         ExpressionVisitor visitor)
     {
@@ -29,12 +43,12 @@ internal static class OpenEdgeInlineCollectionScalar
         // expression in the parent's scope and preserve EF's row order.
         if (result is ColumnExpression item && select is
             {
-                Limit: SqlConstantExpression { Value: 1 }, Offset: ColumnExpression index,
+                Limit: SqlConstantExpression { Value: 1 }, Offset: { } index,
                 Orderings: [{ IsAscending: true, Expression: ColumnExpression ordinal }]
             } && values.ColumnNames is [string position, string value]
             && item.TableAlias == values.Alias && item.Name == value
             && ordinal.TableAlias == values.Alias && ordinal.Name == position
-            && index.TableAlias != values.Alias && index.Type == typeof(int) && index.TypeMapping?.Converter == null)
+            && IsOuterIndex(index, values.Alias) && index.Type == typeof(int) && index.TypeMapping?.Converter == null)
         {
             return Index(values, index, sql, visitor);
         }
@@ -51,7 +65,7 @@ internal static class OpenEdgeInlineCollectionScalar
         return null;
     }
 
-    private static SqlExpression? Index(ValuesExpression source, ColumnExpression index,
+    private static SqlExpression? Index(ValuesExpression source, SqlExpression index,
         ISqlExpressionFactory sql, ExpressionVisitor visitor)
     {
         if (visitor.Visit(source) is not ValuesExpression { RowValues: { } rows })

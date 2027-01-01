@@ -269,7 +269,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 SqlExpression? predicate = select.Predicate == null ? null : this.AsPredicate(select.Predicate);
                 SqlExpression? having = select.Having == null ? null : this.AsPredicate(select.Having);
 
-                if (offset is ColumnExpression index && limit is SqlConstantExpression { Value: 1 }
+                if (offset is { } index && limit is SqlConstantExpression { Value: 1 }
                     && IsCollectionIndexLookup(select, index))
                 {
                     // OpenEdge cannot correlate OFFSET. An unfiltered, zero-based collection
@@ -289,11 +289,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     limit);
             }
 
-            private static bool IsCollectionIndexLookup(SelectExpression select, ColumnExpression index)
+            private static bool IsCollectionIndexLookup(SelectExpression select, SqlExpression index)
             {
                 if (select.IsDistinct || select.GroupBy.Count != 0 || select.Predicate != null || select.Having != null
                     || select.Tables is not [ValuesExpression { RowValues: { Count: > 0 } rows } values]
-                    || values.ColumnNames.Count != 2 || index.TableAlias == values.Alias
+                    || values.ColumnNames.Count != 2 || !OpenEdgeInlineCollectionScalar.IsOuterIndex(index, values.Alias)
                     || select.Orderings is not [{ IsAscending: true, Expression: ColumnExpression order }]
                     || order.TableAlias != values.Alias || order.Name != values.ColumnNames[0]
                     || select.Projection is not [{ Expression: ColumnExpression item }]
