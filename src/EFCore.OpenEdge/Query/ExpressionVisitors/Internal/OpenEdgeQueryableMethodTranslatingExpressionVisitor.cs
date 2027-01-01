@@ -59,9 +59,27 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
 
     protected override SqlExpression? GenerateJsonPartialUpdateSetter(
         Expression target, SqlExpression value, ref SqlExpression? existingSetterValue)
-        => existingSetterValue == null && OpenEdgePrimitiveUpdate.Rewrite(target, value, base.RelationalDependencies) is { } updated
-            ? updated
-            : base.GenerateJsonPartialUpdateSetter(target, value, ref existingSetterValue);
+    {
+        if (existingSetterValue == null && OpenEdgePrimitiveUpdate.Rewrite(target, value, base.RelationalDependencies) is { } updated)
+        {
+            return updated;
+        }
+
+        if (OpenEdgeJsonUpdate.Create(target, value, existingSetterValue, base.RelationalDependencies) is not { } patch)
+        {
+            return base.GenerateJsonPartialUpdateSetter(target, value, ref existingSetterValue);
+        }
+
+        if (existingSetterValue == null)
+        {
+            return patch;
+        }
+
+        // EF emits a single assignment when a later setter updates the previous
+        // expression in place. Each source value still reads the original row.
+        existingSetterValue = patch;
+        return null;
+    }
 
     protected override Expression VisitExtension(Expression extensionExpression)
     {

@@ -21,14 +21,22 @@ internal static class OpenEdgePrimitiveUpdate
             || source.Method.DeclaringType != typeof(Queryable) || source.Method.Name != nameof(Queryable.AsQueryable)
             || property.Method.DeclaringType != typeof(EF) || property.Method.Name != nameof(EF.Property)
             || index.Type != typeof(int) || call.Type != typeof(int) && call.Type != typeof(int?)
-            || translate(property) is not ColumnExpression { TypeMapping.ElementTypeMapping: RelationalTypeMapping element } column
-            || !IsIntegerArray(column)
+            || translate(property) is not { TypeMapping.ElementTypeMapping: RelationalTypeMapping element } array
             || translate(index) is not { } position || position is not (SqlConstantExpression or SqlParameterExpression))
         {
             return null;
         }
 
-        return new JsonScalarExpression(column, [new PathSegment(position)], element.ClrType, element, call.Type == typeof(int?));
+        bool nullable = call.Type == typeof(int?);
+        if (array is JsonScalarExpression { Json: ColumnExpression document } nested
+            && OpenEdgeJsonScalar.IsBounded(document) && position is SqlConstantExpression)
+        {
+            return new JsonScalarExpression(document, [.. nested.Path, new PathSegment(position)], element.ClrType, element, nullable);
+        }
+
+        return array is ColumnExpression column && IsIntegerArray(column)
+            ? new JsonScalarExpression(column, [new PathSegment(position)], element.ClrType, element, nullable)
+            : null;
     }
 
     internal static SqlExpression? Rewrite(

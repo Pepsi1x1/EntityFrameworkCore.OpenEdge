@@ -12,6 +12,13 @@ internal static class OpenEdgeJsonStorage
     internal static DbContextOptionsBuilder AddLookup(DbContextOptionsBuilder builder)
         => builder.UseAsyncSeeding((context, _, cancellationToken) => InstallAsync(context, cancellationToken));
 
+    internal static DbContextOptionsBuilder AddUpdates(DbContextOptionsBuilder builder)
+        => builder.UseAsyncSeeding(async (context, _, cancellationToken) =>
+        {
+            await InstallAsync(context, cancellationToken);
+            await OpenEdgeTestFunction.InstallAsync(context, OpenEdgeJsonUpdateFunctions.CreateSql, cancellationToken);
+        });
+
     internal static Task InstallAsync(DbContext context, CancellationToken cancellationToken = default)
         => OpenEdgeTestFunction.InstallAsync(context, OpenEdgeJsonFunctions.CreateSql, cancellationToken);
 

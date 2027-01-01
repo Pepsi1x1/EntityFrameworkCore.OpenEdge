@@ -181,6 +181,8 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                     SelectExpression select => this.ProcessSelect(select),
                     ExceptExpression difference => OpenEdgeExcept.Rewrite(difference, sql, mappings),
                     ScalarSubqueryExpression scalar => this.ProcessScalar(scalar),
+                    SqlFunctionExpression { Name: Storage.OpenEdgeJsonUpdateFunctions.FUNCTION_NAME } patch when isWrite
+                        => OpenEdgeJsonUpdate.Guard(patch, sql, mappings, this.ReadParameter),
                     JsonScalarExpression scalar => OpenEdgeJsonScalar.Translate(scalar, sql, mappings),
                     InExpression membership => this.ProcessMembership(membership),
                     ExistsExpression exists when exists.Subquery.Offset != null

@@ -11,7 +11,7 @@ public sealed class OpenEdgeComplexJsonFixture : Microsoft.EntityFrameworkCore.Q
 
     /// <inheritdoc />
     public override DbContextOptionsBuilder AddOptions(DbContextOptionsBuilder builder)
-        => OpenEdgeJsonStorage.AddLookup(base.AddOptions(builder));
+        => OpenEdgeJsonStorage.AddUpdates(base.AddOptions(builder));
 
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)

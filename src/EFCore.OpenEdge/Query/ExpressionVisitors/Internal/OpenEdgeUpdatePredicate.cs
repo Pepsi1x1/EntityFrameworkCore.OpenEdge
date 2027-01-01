@@ -13,6 +13,44 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
     /// <summary>Restricts an update through a correlated source without UPDATE FROM syntax.</summary>
     internal static class OpenEdgeUpdatePredicate
     {
+        // On an unfiltered read/modify/write, OpenEdge can discard the parameter
+        // bindings (7528). Detect reads on the right-hand sides only. Every
+        // assignment names a column on the left, including plain replacements.
+        internal static bool RequiresAllRowsPredicate(UpdateExpression update)
+        {
+            if (update.SelectExpression.Predicate != null)
+            {
+                return false;
+            }
+
+            SetterInputs inputs = new SetterInputs(update.Table.Alias);
+            foreach (ColumnValueSetter setter in update.ColumnValueSetters)
+            {
+                inputs.Visit(setter.Value);
+                if (inputs.ReadsAndBinds)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private sealed class SetterInputs(string alias) : ExpressionVisitor
+        {
+            private bool _parameter;
+            private bool _target;
+
+            internal bool ReadsAndBinds => this._parameter && this._target;
+
+            protected override Expression VisitExtension(Expression node)
+            {
+                this._parameter |= node is SqlParameterExpression;
+                this._target |= node is ColumnExpression column && column.TableAlias == alias;
+                return this.ReadsAndBinds ? node : base.VisitExtension(node);
+            }
+        }
+
         internal static UpdateExpression Rewrite(UpdateExpression update, ISqlExpressionFactory sql)
         {
             update = OpenEdgeScalarAssignment.Rewrite(update, sql);

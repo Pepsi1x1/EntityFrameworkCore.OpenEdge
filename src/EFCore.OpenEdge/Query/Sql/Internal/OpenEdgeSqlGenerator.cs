@@ -102,10 +102,11 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
             try
             {
                 SelectExpression target = updateExpression.SelectExpression;
+                bool explicitAllRows = OpenEdgeUpdatePredicate.RequiresAllRowsPredicate(updateExpression);
                 if (target is not { Tables: [TableExpression table], Offset: null, Limit: null, Having: null,
                         GroupBy.Count: 0, Projection.Count: 0, Orderings.Count: 0, IsDistinct: false }
                     || table != updateExpression.Table
-                    || !updateExpression.ColumnValueSetters.Any(setter => setter.Value is ScalarSubqueryExpression))
+                    || !explicitAllRows && !updateExpression.ColumnValueSetters.Any(setter => setter.Value is ScalarSubqueryExpression))
                 {
                     return base.VisitUpdate(updateExpression);
                 }
@@ -133,6 +134,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.Sql.Internal
                 {
                     base.Sql.AppendLine().Append("WHERE ");
                     this.Visit(target.Predicate);
+                }
+                else if (explicitAllRows)
+                {
+                    base.Sql.AppendLine().Append("WHERE 1 = 1");
                 }
 
                 return updateExpression;
