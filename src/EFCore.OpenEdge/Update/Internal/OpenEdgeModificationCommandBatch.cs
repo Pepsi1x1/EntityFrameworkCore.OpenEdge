@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Update;
 
@@ -218,6 +219,15 @@ namespace EntityFrameworkCore.OpenEdge.Update.Internal
                 string column = helper.DelimitIdentifier(key.ColumnName);
                 builder.Append($"{separator}{column} = ");
                 separator = " AND ";
+
+                if (key.IsRead)
+                {
+                    // INSERT omitted this key and no parameter was bound. GetReadbackMapping
+                    // has verified a constant default. IColumn already applied its converter.
+                    object? valueFromStore = ((IColumn)key.Column!).DefaultValue;
+                    builder.Append(key.TypeMapping!.GenerateProviderValueSqlLiteral(valueFromStore));
+                    continue;
+                }
 
                 object? value = key.UseOriginalValueParameter ? key.OriginalValue : key.Value;
                 if (OpenEdgeUpdateSqlGenerator.RequiresEmptyBinaryLiteral(key, value))

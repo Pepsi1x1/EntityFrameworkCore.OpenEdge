@@ -1,3 +1,4 @@
+using EFCore.OpenEdge.SpecificationTests.ChangeTracking;
 using EFCore.OpenEdge.SpecificationTests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.TestUtilities;
@@ -18,6 +19,7 @@ public sealed class OpenEdgeGraphUpdatesFixture : GraphUpdatesTestBase<OpenEdgeG
     {
         base.OnModelCreating(modelBuilder, context);
 
-        OpenEdgeClientCascades.Configure(modelBuilder);
+        GraphUpdatesOpenEdgeTest.ConfigureStoreGeneration(modelBuilder);
+        OpenEdgeGraphDeleteActions.Configure(modelBuilder, clientCascade: this.NoStoreCascades);
     }
 }
