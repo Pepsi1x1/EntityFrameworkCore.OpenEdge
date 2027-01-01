@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using EFCore.OpenEdge.FunctionalTests.TestUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Xunit;
 
@@ -50,6 +51,7 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
                 Assert.True(creator.HasTables());
                 Assert.True(await creator.HasTablesAsync());
                 Assert.False(await context.Database.EnsureCreatedAsync());
+                await this.CheckExternalModelOwnerAsync(context);
 
                 StorageRow row = new StorageRow
                 {
@@ -116,6 +118,24 @@ namespace EFCore.OpenEdge.FunctionalTests.Integration
             {
                 await context.Database.ExecuteSqlRawAsync("DROP TABLE PUB.STORAGE_TEST_PROVIDER");
             }
+        }
+
+        private async Task CheckExternalModelOwnerAsync(StorageContext source)
+        {
+            // PUB contains the table just created. A schema-less external model
+            // on a different owner must not find that table during initialization.
+            ModelBuilder builder = new ModelBuilder(ConventionSet.CreateConventionSet(source));
+            builder.Entity<StorageRow>();
+            string owner = "EF_EMPTY_" + Guid.NewGuid().ToString("N")[..16];
+            DbContextOptions<StorageContext> options = new DbContextOptionsBuilder<StorageContext>()
+                .UseOpenEdge(base.ConnectionString, owner)
+                .UseModel(builder.FinalizeModel())
+                .Options;
+            await using StorageContext other = new StorageContext(options);
+            Assert.Null(other.Model.GetDefaultSchema());
+            IRelationalDatabaseCreator creator = other.GetService<IRelationalDatabaseCreator>();
+            Assert.False(creator.HasTables());
+            Assert.False(await creator.HasTablesAsync());
         }
     }
 }

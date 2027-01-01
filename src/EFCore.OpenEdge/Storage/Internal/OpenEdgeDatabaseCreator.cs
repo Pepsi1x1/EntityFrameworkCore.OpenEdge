@@ -2,7 +2,9 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using EntityFrameworkCore.OpenEdge.Infrastructure.Internal;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -69,8 +71,13 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal
 
         private IRelationalCommand CreateTableCheck()
         {
-            IModel model = base.Dependencies.CurrentContext.Context.Model;
-            string defaultSchema = model.GetDefaultSchema() ?? "pub";
+            DbContext context = base.Dependencies.CurrentContext.Context;
+            IModel model = context.Model;
+            // UseModel bypasses the model customizer. Unqualified tables in an
+            // external model still belong to the connection's configured owner.
+            string defaultSchema = model.GetDefaultSchema()
+                ?? context.GetService<IDbContextOptions>().FindExtension<OpenEdgeOptionsExtension>()?.DefaultSchema
+                ?? "pub";
             RelationalTypeMapping strings = typeMappingSource.GetMapping(typeof(string));
             string[] owners = model.GetRelationalModel().Tables
                 .Select(table => table.Schema ?? defaultSchema)
