@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
@@ -91,6 +92,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 orderings?.Add(ordering);
             }
 
+            orderings ??= CompleteKeyOrder(select);
             if (tables == null && orderings == null)
             {
                 return select;
@@ -98,6 +100,48 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
             return select.Update(tables ?? select.Tables, select.Predicate, select.GroupBy, select.Having,
                 projections ?? select.Projection, orderings ?? select.Orderings, select.Offset, select.Limit);
+        }
+
+        private static List<OrderingExpression>? CompleteKeyOrder(SelectExpression select)
+        {
+            // OpenEdge can return ties in physical record order, which can change after
+            // reseeding. Complete a leading primary-key order when reading whole keys.
+            // Leave paging and split collection boundaries as EF originally specified.
+            if (select is not
+                {
+                    Alias: null, Tables: [TableExpression { Table: ITable { PrimaryKey: { } key } } table],
+                    Orderings.Count: > 0, IsDistinct: false, GroupBy.Count: 0, Offset: null, Limit: null
+                } || select.Orderings.Count >= key.Columns.Count)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < select.Orderings.Count; i++)
+            {
+                if (select.Orderings[i].Expression is not ColumnExpression ordered
+                    || ordered.TableAlias != table.Alias || ordered.Name != key.Columns[i].Name)
+                {
+                    return null;
+                }
+            }
+
+            List<OrderingExpression> orderings = new List<OrderingExpression>(select.Orderings);
+            for (int i = 0; i < key.Columns.Count; i++)
+            {
+                ColumnExpression? column = select.Projection.Select(item => item.Expression).OfType<ColumnExpression>()
+                    .FirstOrDefault(item => item.TableAlias == table.Alias && item.Name == key.Columns[i].Name);
+                if (column == null)
+                {
+                    return null;
+                }
+
+                if (i >= select.Orderings.Count)
+                {
+                    orderings.Add(new OrderingExpression(column, ascending: true));
+                }
+            }
+
+            return orderings;
         }
 
         private static bool ContainsScalarSubquery(SqlExpression expression)
