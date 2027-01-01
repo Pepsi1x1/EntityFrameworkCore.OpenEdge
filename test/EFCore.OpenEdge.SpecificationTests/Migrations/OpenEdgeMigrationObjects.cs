@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Scaffolding;
 namespace EFCore.OpenEdge.SpecificationTests.Migrations;
 
 /// <summary>Tracks the explicitly named tables in EF's migration tests outside the fixture owner.</summary>
-internal sealed class OpenEdgeMigrationObjects : IOpenEdgeStoreCleanup
+internal sealed class OpenEdgeMigrationObjects(OpenEdgeMigrationSequences sequences) : IOpenEdgeStoreCleanup
 {
     // dbo2.People can reference the generated schema's Employers table. It must go first.
     private static readonly (string Owner, string Table)[] Tables =
@@ -19,6 +19,8 @@ internal sealed class OpenEdgeMigrationObjects : IOpenEdgeStoreCleanup
     ];
 
     private DatabaseModelFactoryOptions? scope;
+
+    internal OpenEdgeMigrationSequences Sequences => sequences;
 
     internal DatabaseModelFactoryOptions GetOptions(DatabaseModelFactoryOptions options)
     {
@@ -36,6 +38,7 @@ internal sealed class OpenEdgeMigrationObjects : IOpenEdgeStoreCleanup
     public void Reset(OdbcConnection connection, string schema)
     {
         OpenEdgeTestDatabase.CheckCatalog(connection);
+        sequences.Reset(connection);
         foreach ((string owner, string table) in Tables)
         {
             using OdbcCommand lookup = connection.CreateCommand();

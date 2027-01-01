@@ -414,7 +414,7 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
 
         protected override void Generate(CreateSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
-            string sequence = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            string sequence = this.SequenceName(operation.Name, operation.Schema);
             // START WITH is the current value in OpenEdge. NEXTVAL increments before returning.
             long seed = SequenceSeed(operation.StartValue, operation.IncrementBy, operation.MinValue, operation.MaxValue);
             builder.Append($"CREATE SEQUENCE {sequence} START WITH ")
@@ -441,7 +441,7 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
         protected override void Generate(AlterSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
         {
             SequenceOperation previous = operation.OldSequence;
-            string name = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            string name = this.SequenceName(operation.Name, operation.Schema);
             if (operation.IncrementBy != previous.IncrementBy)
             {
                 string increment = operation.IncrementBy.ToString(CultureInfo.InvariantCulture);
@@ -472,13 +472,33 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 ?? throw new NotSupportedException("RestartSequence needs the sequence increment in the target model. Declare the sequence with HasSequence.");
             long first = operation.StartValue ?? sequence.StartValue;
             long seed = SequenceSeed(first, sequence.IncrementBy, sequence.MinValue, sequence.MaxValue);
-            string name = this.Sql.DelimitIdentifier(operation.Name, operation.Schema);
+            string name = this.SequenceName(operation.Name, operation.Schema);
             string current = seed.ToString(CultureInfo.InvariantCulture);
+            if (first == sequence.StartValue)
+            {
+                // OpenEdge keeps the catalog's initial value separate from the
+                // live counter. A model change needs both. A one-off restart at
+                // some other value must leave the declared start unchanged.
+                this.AlterSequence(name, "START WITH " + current, builder);
+            }
+
             this.AlterSequence(name, "CURRVAL " + current, builder);
+        }
+
+        /// <inheritdoc />
+        protected override void Generate(DropSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
+        {
+            builder.Append("DROP SEQUENCE ").Append(this.SequenceName(operation.Name, operation.Schema));
+            base.EndStatement(builder);
         }
 
         protected override void Generate(RenameSequenceOperation operation, IModel model, MigrationCommandListBuilder builder)
             => throw new NotSupportedException("OpenEdge cannot rename a sequence. Create a new sequence and explicitly transfer the current value.");
+
+        // OpenEdge creates an unqualified sequence in the current schema, but
+        // only PUB can own sequences. Never redirect an explicit owner.
+        private string SequenceName(string name, string schema)
+            => this.Sql.DelimitIdentifier(name, schema ?? "PUB");
 
         private void AlterSequence(string name, string option, MigrationCommandListBuilder builder)
         {

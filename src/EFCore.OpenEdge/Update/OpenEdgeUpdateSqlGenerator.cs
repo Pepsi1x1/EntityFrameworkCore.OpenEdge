@@ -98,7 +98,7 @@ namespace EntityFrameworkCore.OpenEdge.Update
         /// <inheritdoc />
         public override void AppendObtainNextSequenceValueOperation(StringBuilder commandStringBuilder, string name, string? schema)
         {
-            base.SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, name, schema);
+            base.SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, name, schema ?? "PUB");
             commandStringBuilder.Append(".NEXTVAL");
         }
 
