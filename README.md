@@ -68,6 +68,10 @@ optionsBuilder
 
 An existing `OdbcConnection` can be passed to `UseOpenEdge(connection)`. The caller retains ownership unless `contextOwnsConnection: true` is specified. Check the active provider with `context.Database.IsOpenEdge()`.
 
+### Collection parameters
+
+OpenEdge binds a collection such as `EF.Parameter(ids).Contains(row.Id)` through EF’s per-element parameter expansion. Each positional ODBC marker holds a scalar. The number of markers can change with the collection size, even when the collection mode is `Parameter`. An explicit `EF.Constant(ids)` still produces SQL literals.
+
 ### Keys and concurrency
 
 OpenEdge cannot compare BLOB or CLOB values in a concurrency predicate. Use a bounded `VARBINARY` or `VARCHAR` column for comparisons. Binary concurrency tokens with no configured type or size now default to `VARBINARY(31995)` unless they participate in a key or index. Review the migration and existing data before changing a BLOB column. A smaller token can be configured with `HasMaxLength`.
