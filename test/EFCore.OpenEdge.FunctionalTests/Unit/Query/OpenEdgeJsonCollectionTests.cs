@@ -185,6 +185,33 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.DoesNotContain("SELECT DISTINCT", sql);
     }
 
+    /// <summary>Complex values lose their collection identifier under DISTINCT, regardless of tracking.</summary>
+    [Theory]
+    [InlineData(QueryTrackingBehavior.TrackAll)]
+    [InlineData(QueryTrackingBehavior.NoTracking)]
+    public void RejectsDistinctComplexCollectionWithoutAnElementIdentifier(QueryTrackingBehavior tracking)
+    {
+        using JsonContext context = CreateContext();
+        context.ChangeTracker.QueryTrackingBehavior = tracking;
+        IQueryable<List<Reading>> query = context.Set<Record>().OrderBy(record => record.Id)
+            .Select(record => record.Readings.Distinct().ToList());
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+        Assert.Equal(RelationalStrings.InsufficientInformationToIdentifyElementOfCollectionJoin, error.Message);
+    }
+
+    /// <summary>Owned elements keep their identity and still require their owner for tracking.</summary>
+    [Fact]
+    public void RequiresTheOwnerForTrackingDistinctOwnedElements()
+    {
+        using JsonContext context = CreateContext();
+        IQueryable<List<Line>> query = context.Set<Record>().OrderBy(record => record.Id)
+            .Select(record => record.Lines.Distinct().ToList());
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+        Assert.Equal(CoreStrings.OwnedEntitiesCannotBeTrackedWithoutTheirOwner, error.Message);
+    }
+
     /// <summary>Complex objects use value equality without adding the ordinal to their comparison.</summary>
     [Fact]
     public void CountsDistinctComplexElements()

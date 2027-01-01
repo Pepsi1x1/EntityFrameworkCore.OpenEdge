@@ -2,6 +2,7 @@
 
 using System.Linq.Expressions;
 using EntityFrameworkCore.OpenEdge.Storage;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
@@ -45,13 +46,22 @@ internal static class OpenEdgeJsonDistinct
 
         // A relational DISTINCT would either expose the unmapped ordinal as
         // an entity key or include it in the projection and keep duplicates.
-        // Preserve it for EF's shaper, comparing only the underlying values.
+        // Keep it for owned shapers while comparing only the underlying values.
         SqlExpression request = sql.Constant("^" + pointer[1..], text);
         SqlExpression mask = OpenEdgeJsonScalar.Lookup(document, request, sql, text);
         SqlExpression position = sql.Add(ordinal, sql.Constant(2, ordinal.TypeMapping));
         SqlExpression first = sql.Function("SUBSTRING", [mask, position, sql.Constant(1)],
             nullable: true, argumentsPropagateNullability: [true, true, false], typeof(string), text);
         select.ApplyPredicate(sql.Equal(first, sql.Constant("1", text)));
+        if (element.StructuralType is IComplexType)
+        {
+            // Distinct complex values no longer have a collection identifier.
+            // Let EF clear it so collection shaping enforces its normal rules.
+            // The mask already supplies the SQL deduplication for aggregates.
+            select.ApplyDistinct();
+            select.IsDistinct = false;
+        }
+
         return true;
     }
 }
