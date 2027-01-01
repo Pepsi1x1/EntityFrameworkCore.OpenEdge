@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
     /// <summary>Maps EF structural JSON documents to OpenEdge character large objects.</summary>
-    internal sealed class OpenEdgeJsonTypeMapping : StructuralJsonTypeMapping
+    public sealed class OpenEdgeJsonTypeMapping : StructuralJsonTypeMapping
     {
         private static readonly MethodInfo ReadString = typeof(DbDataReader)
             .GetMethod(nameof(DbDataReader.GetString), [typeof(int)])!;
@@ -42,8 +42,11 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             return $"'{escaped}'";
         }
 
-        // ODBC returns CLOBs as text, while EF's structural JSON materializer consumes a UTF-8 stream.
-        private static MemoryStream ReadDocument(string json)
+        /// <summary>
+        /// Converts an ODBC text CLOB into the UTF-8 stream consumed by EF's JSON materializer.
+        /// The method is called directly by precompiled queries in the application's assembly.
+        /// </summary>
+        public static MemoryStream ReadDocument(string json)
         {
             if (json.Length == 0)
             {
