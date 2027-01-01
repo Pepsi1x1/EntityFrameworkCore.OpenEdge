@@ -36,6 +36,55 @@ public sealed class OpenEdgeJsonCollectionTests
         Assert.Contains("EF_JSON_TOKEN", sql);
     }
 
+    /// <summary>Identity resolution cannot assign the same owner-only key to every element of an owned array.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RejectsIdentityResolutionOfFlattenedOwnedElements(bool wrapped)
+    {
+        using JsonContext context = CreateContext();
+        IQueryable<Line> items = context.Set<Record>().SelectMany(record => record.Lines).AsNoTrackingWithIdentityResolution();
+        IQueryable query = wrapped ? items.Select(item => new { Item = item }) : items;
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => query.ToQueryString());
+        Assert.Equal(RelationalStrings.JsonProjectingQueryableOperationNoTrackingWithIdentityResolution(
+            nameof(QueryTrackingBehavior.NoTrackingWithIdentityResolution)), error.Message);
+    }
+
+    /// <summary>Only the final entity shaper needs an identity. Scalar projections still use server-side extraction.</summary>
+    [Fact]
+    public void ProjectsFlattenedScalarWithIdentityResolution()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().AsNoTrackingWithIdentityResolution()
+            .SelectMany(record => record.Lines).Select(line => line.Quantity).ToQueryString();
+
+        Assert.Contains("EF_JSON_TOKEN", sql);
+        Assert.Contains("'/Quantity'", sql);
+    }
+
+    /// <summary>An explicit position in the original JSON path can supply a stable element identity.</summary>
+    [Fact]
+    public void ProjectsAnIndexedOwnedElementWithIdentityResolution()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().AsNoTrackingWithIdentityResolution()
+            .Select(record => record.Lines[0]).ToQueryString();
+
+        Assert.Contains("'/0'", sql);
+    }
+
+    /// <summary>A scalar projected from a flattened complex value has no entity identity to merge.</summary>
+    [Fact]
+    public void ProjectsFlattenedComplexMembersWithIdentityResolution()
+    {
+        using JsonContext context = CreateContext();
+        string sql = context.Set<Record>().AsNoTrackingWithIdentityResolution()
+            .SelectMany(record => record.Readings).Select(item => item.Amount).ToQueryString();
+
+        Assert.Contains("EF_JSON_TOKEN", sql);
+        Assert.Contains("'/Amount'", sql);
+    }
+
     /// <summary>Complex arrays have no entity ownership restriction when tracking.</summary>
     [Fact]
     public void ProjectsComplexCollection()

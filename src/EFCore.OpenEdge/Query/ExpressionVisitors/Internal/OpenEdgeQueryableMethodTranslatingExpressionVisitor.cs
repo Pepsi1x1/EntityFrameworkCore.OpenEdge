@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
@@ -13,6 +14,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal;
 /// <summary>Turns bounded JSON collections into a query over their zero-based positions.</summary>
 internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : RelationalQueryableMethodTranslatingExpressionVisitor
 {
+    private readonly bool _isSubquery;
     private bool _translatingUpdate;
 
     internal OpenEdgeQueryableMethodTranslatingExpressionVisitor(
@@ -26,10 +28,23 @@ internal sealed class OpenEdgeQueryableMethodTranslatingExpressionVisitor : Rela
     private OpenEdgeQueryableMethodTranslatingExpressionVisitor(OpenEdgeQueryableMethodTranslatingExpressionVisitor parent)
         : base(parent)
     {
+        this._isSubquery = true;
     }
 
     protected override QueryableMethodTranslatingExpressionVisitor CreateSubqueryVisitor()
         => new OpenEdgeQueryableMethodTranslatingExpressionVisitor(this);
+
+    public override Expression Translate(Expression expression)
+    {
+        Expression result = base.Translate(expression);
+        if (!this._isSubquery && base.QueryCompilationContext.QueryTrackingBehavior == QueryTrackingBehavior.NoTrackingWithIdentityResolution
+            && result is ShapedQueryExpression shaped)
+        {
+            OpenEdgeJsonIdentity.Validate(shaped.ShaperExpression);
+        }
+
+        return result;
+    }
 
     protected override UpdateExpression TranslateExecuteUpdate(ShapedQueryExpression source, IReadOnlyList<ExecuteUpdateSetter> setters)
     {
