@@ -222,9 +222,28 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
             string table = this.Sql.DelimitIdentifier(operation.Table, operation.Schema);
             string column = this.Sql.DelimitIdentifier(operation.Name);
             string prefix = $"ALTER TABLE {table} ALTER COLUMN {column}";
-            if (operation.ComputedColumnSql != previous.ComputedColumnSql || operation.Collation != previous.Collation)
+            if (operation.ComputedColumnSql != previous.ComputedColumnSql)
             {
-                throw new NotSupportedException("Changing an OpenEdge computed column or collation requires an explicit data migration.");
+                throw new NotSupportedException("Changing an OpenEdge computed column requires an explicit data migration.");
+            }
+
+            if (operation.Collation != previous.Collation)
+            {
+                string typeName = currentType.Split('(', 2)[0].TrimEnd().ToUpperInvariant();
+                if (typeName is not ("CHAR" or "CHARACTER" or "VARCHAR" or "CHAR VARYING" or "CHARACTER VARYING"))
+                {
+                    throw new NotSupportedException("OpenEdge case sensitivity can only be changed on CHAR and VARCHAR columns.");
+                }
+
+                // OpenEdge uses the database collation for every field. Its SQL default is case-sensitive.
+                string sensitivity = operation.Collation?.ToUpperInvariant() switch
+                {
+                    "I" or "_I" => "'N'",
+                    null or "S" or "_S" => "'Y'",
+                    _ => throw new NotSupportedException("OpenEdge can change case sensitivity with I or S, but cannot switch the database collation.")
+                };
+                builder.Append(prefix).Append(" SET PRO_CASE_SENSITIVE ").Append(sensitivity);
+                base.EndStatement(builder);
             }
 
             if (!string.Equals(currentType, oldType, StringComparison.OrdinalIgnoreCase)

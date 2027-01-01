@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Common;
+using System.Data.Odbc;
 using System.Globalization;
 using System.Linq;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -21,6 +22,8 @@ namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
         private readonly HashSet<string> selectedTables;
         private readonly Dictionary<(string Schema, string Name), DatabaseTable> tables =
             new Dictionary<(string Schema, string Name), DatabaseTable>();
+        private readonly Dictionary<(string Schema, string Table, string Name), DatabaseColumn> characterColumns =
+            new Dictionary<(string Schema, string Table, string Name), DatabaseColumn>();
 
         internal OpenEdgeCatalog(DbConnection connection, DatabaseModelFactoryOptions options, ILogger logger)
         {
@@ -39,6 +42,11 @@ namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
             };
 
             this.ReadTables(model);
+            if (this.characterColumns.Count > 0)
+            {
+                this.ReadCollations();
+            }
+
             if (model.Tables.Count > 0)
             {
                 this.ReadIndexes();
@@ -122,8 +130,47 @@ namespace EntityFrameworkCore.OpenEdge.Scaffolding.Internal
                     Comment = ReadComment(reader, 10)
                 };
                 table.Columns.Add(column);
+                if (table is not DatabaseView && dataType is "character" or "varchar")
+                {
+                    this.characterColumns.Add((schema, name, column.Name), column);
+                }
             }
         }
+
+        private void ReadCollations()
+        {
+            // SYSCOLUMNS_FULL.collation reports the database name even for COLLATE I.
+            // Only character columns use _Fld-case. SQL's case-sensitive default needs no annotation.
+            using DbCommand command = this.connection.CreateCommand();
+            command.CommandText = """
+                SELECT t."_Owner", t."_File-name", f."_Field-name"
+                FROM PUB."_Field" f
+                JOIN PUB."_File" t ON f."_File-recid" = t.rowid
+                WHERE f."_Fld-case" = 0 AND t."_Owner" IS NOT NULL
+                """;
+            try
+            {
+                using DbDataReader reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    string schema = reader.GetString(0);
+                    string table = reader.GetString(1);
+                    string name = reader.GetString(2);
+                    if (this.characterColumns.TryGetValue((schema, table, name), out DatabaseColumn column))
+                    {
+                        column.Collation = "I";
+                    }
+                }
+            }
+            catch (OdbcException exception) when (IsAccessDenied(exception))
+            {
+                this.logger.LogWarning("OpenEdge denied access to PUB._File or PUB._Field. Column case sensitivity could not be scaffolded.");
+            }
+        }
+
+        private static bool IsAccessDenied(OdbcException exception)
+            => exception.Errors.Count != 0 && exception.Errors.Cast<OdbcError>().All(error =>
+                error.NativeError is -20228 or 20228 || error.SQLState is "28817" or "42501");
 
         private static string ReadOptionalText(DbDataReader reader, int ordinal)
             => reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);

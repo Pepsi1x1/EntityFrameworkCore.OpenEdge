@@ -288,6 +288,10 @@ Start the physical database and its SQL broker with the OpenEdge administration 
 
 Migrations can create and drop tables, indexes and sequences, adjust sequences, and apply seed data. OpenEdge renames tables, columns and indexes in place. Table and column comments use the OpenEdge `PRO_DESCRIPTION` attribute. Migrations can also change nullability and defaults, widen character and binary columns, and promote `INTEGER` columns to `BIGINT` in place.
 
+For `CHAR` and `VARCHAR` columns, use `.UseCollation("I")` for case-insensitive comparisons. `.UseCollation("S")` or removing the setting restores the SQL case-sensitive default. Migrations change the `PRO_CASE_SENSITIVE` field attribute and retain the database collation. OpenEdge restricts sensitivity changes on indexed columns. Review dependent indexes before applying the migration.
+
+Scaffolding reads `PUB."_File"` and `PUB."_Field"` to identify case-insensitive text columns. If the account lacks permission to read these tables, scaffolding logs a warning and omits the case sensitivity setting. Check the generated model before using it to create a new schema.
+
 OpenEdge protects a table's default index against removal. Review changes that drop an index or its owning constraint. Narrowing columns, other type conversions and owner changes require explicit data migration. Use one statement per `migrationBuilder.Sql` call.
 
 When an index or primary key is added to an existing conventionally sized `VARCHAR`, migrations keep the column's width. OpenEdge limits the total size of each stored index entry. Check existing data and set explicit lengths with `HasMaxLength` when designing keys, especially composite keys. See Progress's [table and index limits](https://docs.progress.com/bundle/openedge-database-management/page/Table-and-index-limits.html) for block-size restrictions.

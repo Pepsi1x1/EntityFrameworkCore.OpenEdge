@@ -128,6 +128,40 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.Throws<NotSupportedException>(() => generator.Generate(reverse.Operations));
         }
 
+        /// <summary>OpenEdge can toggle comparison sensitivity without replacing or resizing a character column.</summary>
+        [Theory]
+        [InlineData("varchar(25)", null, "I", "N")]
+        [InlineData("varchar(25)", "I", null, "Y")]
+        [InlineData("char(5)", "I", "S", "Y")]
+        [InlineData("char(5)", "_S", "_i", "N")]
+        public void ChangesCaseSensitivityInPlace(string type, string previous, string current, string flag)
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.AlterColumn<string>("Name", "Items", type: type, schema: "PUB", collation: current,
+                oldClrType: typeof(string), oldType: type, oldCollation: previous);
+
+            MigrationCommand command = Assert.Single(generator.Generate(migration.Operations));
+            Assert.Equal($"ALTER TABLE \"PUB\".\"Items\" ALTER COLUMN \"Name\" SET PRO_CASE_SENSITIVE '{flag}'", command.CommandText);
+        }
+
+        /// <summary>Changing sensitivity must not silently discard a requested locale or affect a non-character field.</summary>
+        [Theory]
+        [InlineData("varchar(25)", "DifferentLocale_I")]
+        [InlineData("clob(32000)", "I")]
+        [InlineData("varbinary(25)", "I")]
+        public void RejectsUnsupportedCollationChanges(string type, string collation)
+        {
+            using MigrationContext context = CreateContext();
+            IMigrationsSqlGenerator generator = context.GetService<IMigrationsSqlGenerator>();
+            MigrationBuilder migration = new MigrationBuilder(context.Database.ProviderName);
+            migration.AlterColumn<string>("Name", "Items", type: type, collation: collation,
+                oldClrType: typeof(string), oldType: type);
+
+            Assert.Throws<NotSupportedException>(() => generator.Generate(migration.Operations));
+        }
+
         /// <summary>Rejects destructive conversions and bounds that cannot produce the requested first value.</summary>
         [Fact]
         public void RejectsUnsafeSchemaChanges()
