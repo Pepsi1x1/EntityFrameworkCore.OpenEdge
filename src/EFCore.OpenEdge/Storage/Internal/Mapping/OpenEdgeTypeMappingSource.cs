@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Linq;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.Json;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
 {
+    /// <summary>Resolves OpenEdge SQL mappings and the corresponding EF Core JSON representations.</summary>
     public class OpenEdgeTypeMappingSource : RelationalTypeMappingSource
     {
         internal const int VARCHAR_MAX_SIZE = 31995;
@@ -95,7 +98,8 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                     { typeof(int), _integer },
                     { typeof(long), _bigint },
                     { typeof(DateTime), _timeStamp },
-                    { typeof(TimeOnly), (RelationalTypeMapping)_time.WithComposedConverter(clock) },
+                    { typeof(TimeOnly), (RelationalTypeMapping)this._time.WithComposedConverter(
+                        clock, jsonValueReaderWriter: JsonTimeOnlyReaderWriter.Instance) },
                     { typeof(Guid), (RelationalTypeMapping)guidText.WithComposedConverter(guid) },
                     { typeof(bool), _boolean },
                     { typeof(sbyte), tinyint },
@@ -187,6 +191,17 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 && (storeTypeName == null || string.Equals(storeTypeNameBase, "clob", StringComparison.OrdinalIgnoreCase)))
             {
                 return this._json;
+            }
+
+            if (clrType == typeof(byte[]) && mappingInfo.ElementTypeMapping != null)
+            {
+                // Explicit primitive collections use EF's JSON array mapping. Scalar byte arrays remain binary.
+                return null;
+            }
+
+            if (storeTypeName == null && clrType is { IsEnum: true } && clrType.GetEnumUnderlyingType() == typeof(ulong))
+            {
+                return this.MapUnsignedLongEnum(clrType, mappingInfo.JsonValueReaderWriter);
             }
 
             if (clrType == typeof(byte) && (string.Equals(storeTypeNameBase, "smallint", StringComparison.OrdinalIgnoreCase)
@@ -299,6 +314,23 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
             }
 
             return null;
+        }
+
+        private RelationalTypeMapping MapUnsignedLongEnum(Type enumType, JsonValueReaderWriter readerWriter)
+        {
+            IValueConverterSelector converters = base.Dependencies.ValueConverterSelector;
+            ValueConverter storageConverter = converters.Select(enumType, typeof(ulong)).First().Create();
+            if (readerWriter == null)
+            {
+                // EF's relational JSON format interprets the enum's 64 bits as signed. Keep that
+                // reversible conversion separate from DECIMAL(20,0) so SQL ordering stays unsigned.
+                ValueConverter jsonConverter = converters.Select(enumType, typeof(long)).First().Create();
+                CoreTypeMapping jsonMapping = this._bigint.WithComposedConverter(jsonConverter);
+                readerWriter = jsonMapping.JsonValueReaderWriter;
+            }
+
+            RelationalTypeMapping storage = this._clrTypeMappings[typeof(ulong)];
+            return (RelationalTypeMapping)storage.WithComposedConverter(storageConverter, jsonValueReaderWriter: readerWriter);
         }
     }
 }

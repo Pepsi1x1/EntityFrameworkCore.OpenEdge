@@ -70,6 +70,8 @@ An existing `OdbcConnection` can be passed to `UseOpenEdge(connection)`. The cal
 
 ### Keys and concurrency
 
+OpenEdge cannot compare BLOB or CLOB values in a concurrency predicate. Use a bounded `VARBINARY` or `VARCHAR` column for comparisons. Binary concurrency tokens with no configured type or size now default to `VARBINARY(31995)` unless they participate in a key or index. Review the migration and existing data before changing a BLOB column. A smaller token can be configured with `HasMaxLength`.
+
 Choose a stable key backed by a primary key or a unique index with non-null columns. For application-assigned numeric keys, configure `ValueGeneratedNever()`. To get the next value when adding an entity, configure a sequence in `OnModelCreating`.
 
 ```csharp
@@ -89,7 +91,11 @@ Omit `HasSequence` when the sequence is managed outside migrations. `Add` and `A
 
 Each tracked write uses its own ODBC command. An unexpected affected-row count raises `DbUpdateConcurrencyException`. For an application-managed concurrency token, update its value on each write. Store-generated non-key values are read back in the same transaction using the complete key. A server-generated key that is unknown at insert time cannot be used for that lookup.
 
-### Tracked JSON updates
+### JSON mapping and tracked updates
+
+JSON now uses EF's relational formats for `TimeOnly`, explicitly configured byte collections and enums backed by `ulong`. Enum values above `Int64.MaxValue` are serialized as signed integers with the same bits. Review older documents containing large positive enum values before upgrading. Plain `ulong` and numeric SQL storage retain the unsigned range.
+
+The optional [NetTopologySuite package](src/EFCore.OpenEdge.NetTopologySuite/README.md) adds geometry storage, materialization and JSON serialization. It has no server-side spatial SQL translators.
 
 For a change to one path within a mapped JSON document, the provider reads the stored CLOB by key with `SELECT ... FOR UPDATE`. It applies EF’s serialized value to that path and writes the document within the same transaction. The update still checks the configured concurrency tokens. An edit to one property preserves changes made to other properties before the read.
 
