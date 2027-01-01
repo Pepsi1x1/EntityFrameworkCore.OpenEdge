@@ -130,7 +130,7 @@ modelBuilder.HasDbFunction(typeof(SalesContext).GetMethod(nameof(SalesContext.In
 
 Here `context.Inventory(7, "Parts")` queries the `Sales.WarehouseInventory` view for rows matching both filters. The view must expose the filter columns even when the result type omits them. Use this mapping only when the view can represent all required argument combinations. Built-ins and unconfigured parameterized functions keep their call syntax. OpenEdge does not support native parameterized table-valued functions.
 
-### Indexed byte reads
+### Indexed byte reads and searches
 
 For a bounded `byte[]` property, import `EntityFrameworkCore.OpenEdge.Storage` and call
 `builder.Property(row => row.Data).UseOpenEdgeByteAccess(8000)`. This sets the column's maximum
@@ -142,6 +142,11 @@ command, substituting the table owner for `PUB`. This requires a Java-enabled SQ
 permission to create a function. Use `OpenEdgeBinaryFunctions.DropSql("PUB")` to remove it.
 An out-of-range index raises a database error. Only `VARBINARY` columns of up to 31,995 bytes
 support this operation. Check existing data before changing a BLOB column to a bounded type.
+
+For `row.Data.Contains(value)`, also install `OpenEdgeBinaryFunctions.CreateContainsSql("PUB")` as
+a separate command and opt in with `UseOpenEdgeByteAccess(8000, enableContains: true)`.
+The search treats bytes as unsigned and accepts a constant, query parameter or byte column.
+Use `OpenEdgeBinaryFunctions.DropContainsSql("PUB")` to remove the search function.
 
 ### JSON mapping and tracked updates
 

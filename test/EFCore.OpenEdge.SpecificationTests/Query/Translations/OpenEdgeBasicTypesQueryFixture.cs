@@ -11,8 +11,11 @@ namespace EFCore.OpenEdge.SpecificationTests.Query.Translations
     /// <summary>
     /// Runs EF Core's basic types model and assertions against OpenEdge.
     /// </summary>
-    public sealed class OpenEdgeBasicTypesQueryFixture : BasicTypesQueryFixtureBase, ITestSqlLoggerFactory
+    public class OpenEdgeBasicTypesQueryFixture : BasicTypesQueryFixtureBase, ITestSqlLoggerFactory
     {
+        /// <summary>Capacity in bytes for the bounded binary columns in the basic types model.</summary>
+        protected const int BYTE_ARRAY_LENGTH = 512;
+
         private BasicTypesData? _data;
 
         /// <inheritdoc />
@@ -27,8 +30,8 @@ namespace EFCore.OpenEdge.SpecificationTests.Query.Translations
             base.OnModelCreating(modelBuilder, context);
 
             // Binary scalar functions require VARBINARY rather than a streamed BLOB.
-            modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(512);
-            modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(512);
+            modelBuilder.Entity<BasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(BYTE_ARRAY_LENGTH);
+            modelBuilder.Entity<NullableBasicTypesEntity>().Property(entity => entity.ByteArray).HasMaxLength(BYTE_ARRAY_LENGTH);
         }
 
         /// <inheritdoc />

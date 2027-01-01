@@ -32,11 +32,7 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
         protected override Expression VisitMethodCall(MethodCallExpression methodCallExpression)
         {
-            if (methodCallExpression.Method.DeclaringType == typeof(Enumerable)
-                && (methodCallExpression is { Method.Name: nameof(Enumerable.First), Arguments.Count: 1 }
-                    or { Method.Name: nameof(Enumerable.ElementAt), Arguments.Count: 2 })
-                && OpenEdgeByteAccess.Translate(methodCallExpression.Arguments[0],
-                    methodCallExpression.Arguments.ElementAtOrDefault(1), this, this._sql) is { } element)
+            if (OpenEdgeByteAccess.Translate(methodCallExpression, this, this._sql) is { } element)
             {
                 return element;
             }
@@ -189,7 +185,10 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 return this._sql.Convert(wrapped, typeof(TimeSpan));
             }
 
-            return base.VisitBinary(binaryExpression);
+            Expression translated = base.VisitBinary(binaryExpression);
+            return binaryExpression.NodeType is ExpressionType.AndAlso or ExpressionType.OrElse
+                ? OpenEdgeByteAccess.ApplyLengthGuard(translated, this._sql)
+                : translated;
         }
 
         protected override Expression VisitUnary(UnaryExpression unaryExpression)
