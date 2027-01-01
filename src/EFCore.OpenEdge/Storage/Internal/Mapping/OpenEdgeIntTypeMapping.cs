@@ -1,5 +1,6 @@
 using System;
 using System.Data.Common;
+using System.Data.Odbc;
 using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -39,15 +40,17 @@ namespace EntityFrameworkCore.OpenEdge.Storage.Internal.Mapping
                 return base.CustomizeDataReaderExpression(expression);
             }
 
-            // GetInt32 asks ODBC to convert text in the driver. Read text in its native
-            // type so EF can diagnose an invalid cast, retaining GetInt32 for numeric fields.
+            // Only the ODBC driver needs the text conversion guard. Interceptors can
+            // supply a reader that implements GetInt32 without exposing field metadata.
+            TypeBinaryExpression isOdbc = Expression.TypeIs(reader, typeof(OdbcDataReader));
             Expression ordinal = read.Arguments[0];
             MethodCallExpression fieldType = Expression.Call(reader, GetFieldTypeMethod, ordinal);
             ConstantExpression textType = Expression.Constant(typeof(string), typeof(Type));
             BinaryExpression isText = Expression.Equal(fieldType, textType);
+            BinaryExpression isOdbcText = Expression.AndAlso(isOdbc, isText);
             MethodCallExpression value = Expression.Call(reader, GetValueMethod, ordinal);
             UnaryExpression unbox = Expression.Convert(value, typeof(int));
-            return Expression.Condition(isText, unbox, read);
+            return Expression.Condition(isOdbcText, unbox, read);
         }
     }
 }

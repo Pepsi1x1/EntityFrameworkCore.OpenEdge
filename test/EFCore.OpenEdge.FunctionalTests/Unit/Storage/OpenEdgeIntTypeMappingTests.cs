@@ -45,6 +45,27 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Storage
             Assert.Equal(text, reader.GetValue(0));
         }
 
+        /// <summary>Interceptors can return a reader with no metadata for an integer projection.</summary>
+        [Fact]
+        public void SkipsFieldMetadataForReplacementReaders()
+        {
+            OpenEdgeIntTypeMapping mapping = new OpenEdgeIntTypeMapping();
+            ParameterExpression source = Expression.Parameter(typeof(DbDataReader), "reader");
+            ConstantExpression ordinal = Expression.Constant(0);
+            MethodInfo method = mapping.GetDataReaderMethod();
+            MethodCallExpression original = Expression.Call(source, method, ordinal);
+            Expression customized = mapping.CustomizeDataReaderExpression(original);
+            ConditionalExpression guard = Assert.IsAssignableFrom<ConditionalExpression>(customized);
+            Expression<Func<DbDataReader, bool>> lambda = Expression.Lambda<Func<DbDataReader, bool>>(guard.Test, source);
+            Func<DbDataReader, bool> needsNativeValue = lambda.Compile();
+
+            // No columns are defined, so even asking for the first field's type would fail.
+            using DataTable table = new DataTable { Locale = CultureInfo.InvariantCulture };
+            using DataTableReader reader = table.CreateDataReader();
+            Assert.False(needsNativeValue(reader));
+            Assert.Same(original, guard.IfFalse);
+        }
+
         /// <summary>Cloning a mapping with a converter must leave its provider reader in control.</summary>
         [Fact]
         public void PreservesConvertedReads()
