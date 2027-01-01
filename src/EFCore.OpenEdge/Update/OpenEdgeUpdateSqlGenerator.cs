@@ -22,6 +22,24 @@ namespace EntityFrameworkCore.OpenEdge.Update
         }
 
         /// <inheritdoc />
+        public override ResultSetMapping AppendStoredProcedureCall(
+            StringBuilder commandStringBuilder,
+            IReadOnlyModificationCommand command,
+            int commandPosition,
+            out bool requiresTransaction)
+        {
+            // OpenEdge CALL binds positional IN, OUT and INOUT parameters. A function
+            // return marker has no matching position in a procedure's parameter list.
+            if (command.StoreStoredProcedure?.ReturnValue != null)
+            {
+                throw new NotSupportedException(
+                    "OpenEdge procedures cannot return a function value. Map rows affected to an output parameter or result column.");
+            }
+
+            return base.AppendStoredProcedureCall(commandStringBuilder, command, commandPosition, out requiresTransaction);
+        }
+
+        /// <inheritdoc />
         public override ResultSetMapping AppendInsertOperation(
             StringBuilder commandStringBuilder,
             IReadOnlyModificationCommand command,

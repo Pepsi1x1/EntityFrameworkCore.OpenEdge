@@ -33,6 +33,7 @@ namespace EntityFrameworkCore.OpenEdge.Extensions
                 .TryAdd<IDatabaseProvider, DatabaseProvider<OpenEdgeOptionsExtension>>()
                 .TryAdd<IRelationalTypeMappingSource, OpenEdgeTypeMappingSource>()
                 .TryAdd<ISqlGenerationHelper, OpenEdgeSqlGenerationHelper>()
+                .TryAdd<IRelationalCommandBuilderFactory, OpenEdgeRelationalCommandBuilderFactory>()
                 .TryAdd<IProviderConventionSetBuilder, OpenEdgeRelationalConventionSetBuilder>()
                 .TryAdd<IModelCustomizer, OpenEdgeModelCustomizer>()
                 .TryAdd<IModelCacheKeyFactory, OpenEdgeModelCacheKeyFactory>()
