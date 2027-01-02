@@ -314,7 +314,15 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
 
                 if (includeKey != null && !direct)
                 {
-                    includeKey = ProjectedColumn(include, includeKey);
+                    // A reference joined after the page may use the foreign key
+                    // without projecting it. Carry that key to the parent join.
+                    ColumnExpression pageKey = includeKey;
+                    includeKey = ProjectedColumn(include, pageKey);
+                    if (includeKey == null && !include.IsDistinct && include.GroupBy.Count == 0)
+                    {
+                        include = AppendKey(include, pageKey);
+                        includeKey = ProjectedColumn(include, pageKey);
+                    }
                 }
 
                 if (includeKey == null)
@@ -615,7 +623,12 @@ namespace EntityFrameworkCore.OpenEdge.Query.ExpressionVisitors.Internal
                 };
                 // FirstOrDefault over an independent document also projects a presence
                 // marker. Keep it inside the page so a missing row still yields NULL.
-                bool localProjection = parent == null && IsLocal(projection.Expression, aliases);
+                bool localProjection = parent == null && IsLocal(projection.Expression, aliases)
+                    || !ReferenceEquals(select, page) && projection.Expression is CaseExpression
+                    {
+                        Operand: null, WhenClauses: [{ Test: { } test, Result: SqlConstantExpression }],
+                        ElseResult: SqlConstantExpression
+                    } && IsLocal(test, aliases);
                 if (projection.Alias.Length == 0 || !names.Add(projection.Alias)
                     || !count && !localProjection && !IsLocalColumn(projection.Expression, aliases))
                 {

@@ -8,6 +8,44 @@ namespace EFCore.OpenEdge.FunctionalTests.Unit.Query;
 /// <summary>Checks correlation and cardinality when parent and child queries have independent paging.</summary>
 public sealed class OpenEdgeNestedPageTests
 {
+    /// <summary>A correlated length range must limit children independently for each parent.</summary>
+    [Fact]
+    public void CountsThroughTheCurrentKeyForLengthRanges()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = (from customer in context.Customers
+                      from order in context.Orders.Where(order => customer.Name.Length >= order.Status.Length)
+                          .OrderBy(order => customer.Name).ThenBy(order => order.Id).Take(2).DefaultIfEmpty()
+                      select new { customer.Id, Order = (int?)order.Id }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.DoesNotContain("FETCH FIRST", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("COUNT(*)", sql);
+        Assert.Contains("LENGTH(", sql);
+        Assert.Contains("<= 2", sql);
+    }
+
+    /// <summary>The foreign key for an expanded reference can be absent from the requested result.</summary>
+    [Fact]
+    public void CarriesAKeyThroughAProjectionAfterTakingTheFirstChild()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.OrderBy(customer => customer.Id).Take(1)
+            .Select(customer => new
+            {
+                customer.Id,
+                Descriptions = customer.Orders.OrderBy(order => order.OrderDate).Take(1)
+                    .Select(order => order.Customer.Name == order.Status ? "matched" : "missing").ToList()
+            }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Contains("oe_position", sql);
+        Assert.Contains("CASE", sql);
+        Assert.Contains("oe_key", sql);
+    }
+
     /// <summary>The required product belongs to the selected item, while the order must survive an empty item page.</summary>
     [Fact]
     public void PagesChildrenBeforeJoiningRequiredReference()
