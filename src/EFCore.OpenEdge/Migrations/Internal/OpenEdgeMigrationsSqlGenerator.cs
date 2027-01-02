@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using EntityFrameworkCore.OpenEdge.Metadata.Conventions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -59,7 +60,24 @@ namespace EntityFrameworkCore.OpenEdge.Migrations.Internal
                 body.AppendLine(statement);
             }
 
-            base.Generate(table, model, builder, terminate);
+            if (operation[OpenEdgeStableDumpNameConvention.DUMP_NAME] is object value)
+            {
+                // OpenEdge checks _Dump-Name uniqueness during CREATE TABLE, before an ALTER
+                // could assign a different name. Never rewrite an existing table's dump name.
+                string dumpName = OpenEdgeStableDumpNameConvention.Validate(value);
+                RelationalTypeMapping mapping = base.Dependencies.TypeMappingSource.GetMapping(typeof(string));
+                base.Generate(table, model, builder, terminate: false);
+                builder.Append(" PRO_DUMP_NAME ").Append(mapping.GenerateSqlLiteral(dumpName));
+                if (terminate)
+                {
+                    base.EndStatement(builder);
+                }
+            }
+            else
+            {
+                base.Generate(table, model, builder, terminate);
+            }
+
             if (body.Length != 0)
             {
                 this.CreateComputedTriggers(table, body.ToString(), builder);

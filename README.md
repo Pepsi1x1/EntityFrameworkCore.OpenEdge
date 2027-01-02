@@ -367,10 +367,13 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
 {
     base.ConfigureConventions(configurationBuilder);
     configurationBuilder.Conventions.Add(_ => new OpenEdgeStablePrimaryKeyNameConvention());
+    configurationBuilder.Conventions.Add(_ => new OpenEdgeStableDumpNameConvention());
 }
 ```
 
-Keep the entity name stable when changing its table mapping. For an existing database, pin the current constraint names with `.HasName(...)` before enabling this convention and review the generated migration. Explicit names, shared tables, inheritance and split mappings retain their existing configuration. Changing the key itself can still require dropping a protected index. Reusing the old table name can also conflict with the original OpenEdge dump name.
+The two conventions are independent. Keep the entity name stable when changing its table mapping. For an existing database, pin the current constraint names with `.HasName(...)` before enabling the primary key convention and review the generated migration. Explicit names, shared tables, inheritance and split mappings retain their existing configuration. Changing the key itself can still require dropping a protected index.
+
+OpenEdge retains a table's dump name on rename. The dump name convention lets a new entity reuse the old table name by setting `PRO_DUMP_NAME` at creation. It uses `EF` followed by 30 hexadecimal digits derived from the mapped owner and full entity name. Existing dump names stay unchanged. Check that backup and restore scripts use the assigned dump names.
 
 When an index or primary key is added to an existing conventionally sized `VARCHAR`, migrations keep the column's width. OpenEdge limits the total size of each stored index entry. Check existing data and set explicit lengths with `HasMaxLength` when designing keys, especially composite keys. See Progress's [table and index limits](https://docs.progress.com/bundle/openedge-database-management/page/Table-and-index-limits.html) for block-size restrictions.
 

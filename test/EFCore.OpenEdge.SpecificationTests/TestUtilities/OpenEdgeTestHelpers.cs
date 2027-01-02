@@ -14,17 +14,17 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
     /// <summary>Supplies OpenEdge services to relational specification tests that construct their own contexts.</summary>
     public sealed class OpenEdgeTestHelpers : RelationalTestHelpers
     {
-        private readonly bool stablePrimaryKeyNames;
+        private readonly bool stableTableNames;
 
         /// <summary>Gets the provider-specific test helpers.</summary>
         public static OpenEdgeTestHelpers Instance { get; } = new OpenEdgeTestHelpers();
 
         // The migration fixture creates all its models from scratch, including those renamed later.
-        internal static OpenEdgeTestHelpers Migrations { get; } = new OpenEdgeTestHelpers(stablePrimaryKeyNames: true);
+        internal static OpenEdgeTestHelpers Migrations { get; } = new OpenEdgeTestHelpers(stableTableNames: true);
 
-        private OpenEdgeTestHelpers(bool stablePrimaryKeyNames = false)
+        private OpenEdgeTestHelpers(bool stableTableNames = false)
         {
-            this.stablePrimaryKeyNames = stablePrimaryKeyNames;
+            this.stableTableNames = stableTableNames;
             ServiceCollection services = new ServiceCollection();
             this.AddProviderServices(services);
             using ServiceProvider provider = services.BuildServiceProvider();
@@ -46,9 +46,10 @@ namespace EFCore.OpenEdge.SpecificationTests.TestUtilities
         public override IServiceCollection AddProviderServices(IServiceCollection services)
         {
             services.AddEntityFrameworkOpenEdge();
-            if (this.stablePrimaryKeyNames)
+            if (this.stableTableNames)
             {
                 services.AddScoped<IConventionSetPlugin, OpenEdgeStablePrimaryKeyNameConvention>();
+                services.AddScoped<IConventionSetPlugin, OpenEdgeStableDumpNameConvention>();
             }
 
             return services;

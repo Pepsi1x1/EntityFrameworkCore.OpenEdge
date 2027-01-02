@@ -23,26 +23,12 @@ public sealed class OpenEdgeStablePrimaryKeyNameConvention : IModelFinalizingCon
     public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
     {
         int limit = Math.Min(modelBuilder.Metadata.GetMaxIdentifierLength(), OpenEdgeIdentifier.MAX_LENGTH);
-        foreach (IGrouping<StoreObjectIdentifier?, IConventionEntityType> table in modelBuilder.Metadata.GetEntityTypes()
-            .Where(entity => !entity.IsMappedToJson())
-            .GroupBy(entity => StoreObjectIdentifier.Create(entity, StoreObjectType.Table)))
+        foreach (IConventionEntityType entity in OpenEdgeTableIdentities.SingleTableEntities(modelBuilder.Metadata))
         {
-            // A shared table has several possible naming roots. Conversely a single TPT, TPC
-            // or split entity key may correspond to constraints on more than one table.
-            if (table.Key == null || table.Skip(1).Any())
+            if (entity.FindPrimaryKey() is IConventionKey key && key.GetNameConfigurationSource() == null)
             {
-                continue;
+                key.Builder.HasName(StableName(entity, limit));
             }
-
-            IConventionEntityType entity = table.Single();
-            if (entity.BaseType != null || entity.GetDerivedTypes().Any() || entity.IsOwned()
-                || entity.GetMappingFragments(StoreObjectType.Table).Any()
-                || entity.FindPrimaryKey() is not IConventionKey key || key.GetNameConfigurationSource() != null)
-            {
-                continue;
-            }
-
-            key.Builder.HasName(StableName(entity, limit));
         }
     }
 
