@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore.Query;
 using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
 
@@ -62,6 +63,30 @@ internal static class OpenEdgeNestedProjection
                 && OpenEdgeCorrelatedApply.Conjuncts(required).Contains(filter))
             {
                 filter = null;
+            }
+            else if (join is OuterApplyExpression or CrossApplyExpression
+                && collection.Tables[0] is TableExpression current && ReferenceEquals(current.Table, child.Table)
+                && collection.Predicate is { } condition && filter is SqlBinaryExpression
+                {
+                    OperatorType: ExpressionType.Equal, Left: ColumnExpression first, Right: ColumnExpression second
+                } equality)
+            {
+                // Two copies of the same table may use the same key to match
+                // the parent. The first key is already equal to the parent and
+                // non-null on every surviving row. Join the second copy to it.
+                (ColumnExpression local, ColumnExpression ancestor) = first.TableAlias == child.Alias
+                    ? (first, second) : (second, first);
+                if (local.TableAlias == child.Alias && parents.Contains(ancestor.TableAlias)
+                    && !string.Equals(current.Alias, child.Alias, StringComparison.OrdinalIgnoreCase))
+                {
+                    ColumnExpression key = new ColumnExpression(local.Name, current.Alias, local.Type,
+                        local.TypeMapping, local.IsNullable);
+                    SqlExpression match = first == local ? equality.Update(key, ancestor) : equality.Update(ancestor, key);
+                    if (OpenEdgeCorrelatedApply.Conjuncts(condition).Contains(match))
+                    {
+                        filter = sql.Equal(key, local);
+                    }
+                }
             }
 
             if (projections != null || filter != nested.Predicate)

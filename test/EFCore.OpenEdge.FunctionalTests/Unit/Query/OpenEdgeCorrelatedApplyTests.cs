@@ -325,6 +325,28 @@ public sealed class OpenEdgeCorrelatedApplyTests
         Assert.DoesNotContain("oe_correlation", sql);
     }
 
+    /// <summary>A second collection bound to the same owner can join through the first collection's key.</summary>
+    [Fact]
+    public void JoinsSiblingCollectionsThroughTheirSharedForeignKey()
+    {
+        using ECommerceTestContext context = CreateContext();
+        string sql = context.Customers.OrderBy(customer => customer.Id).Take(3).Select(customer => new
+        {
+            customer.Id,
+            Orders = customer.Orders.Select(order => new
+            {
+                order.Id,
+                customer.Name,
+                OtherOrders = customer.Orders.Select(other => new { other.Id, other.CustomerId }).ToList()
+            }).ToList()
+        }).ToQueryString();
+
+        Assert.DoesNotContain("APPLY", sql);
+        Assert.Contains("LEFT JOIN", sql);
+        Assert.Matches("\"CustomerId\" = \"\\w+\"[.]\"CustomerId\"", sql);
+        Assert.Contains("IS NOT NULL THEN", sql);
+    }
+
     private static ECommerceTestContext CreateContext()
     {
         DbContextOptions<ECommerceTestContext> options = new DbContextOptionsBuilder<ECommerceTestContext>()
